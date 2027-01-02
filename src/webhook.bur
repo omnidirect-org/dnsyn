@@ -1,0 +1,222 @@
+use "text.bur";
+use "http.bur";
+use "config.bur";
+use "wire.bur";
+
+pub fn header_lines(raw_headers: &string, domain: &string, zone: &string, sub: &string, typ: &string, ip: &string) -> Result<string, string> effect(trap) {
+    let trimmed: string = str_trim(raw_headers);
+    if eq(&trimmed, &"") {
+        return Ok("");
+    }
+    let nopt: Option<int64> = json_len(&trimmed, &"");
+    match move nopt {
+        None => {
+            return Err("webhook headers are not a json object");
+        }
+        Some(n: int64) => {
+            let mut i: int64 = 0;
+            let mut out: string = "";
+            while i < n {
+                let key: Option<string> = json_key(&trimmed, &"", i);
+                match move key {
+                    Some(k: string) => {
+                        let val: string = json_string(&trimmed, &k);
+                        let expanded: string = expand_raw(&val, domain, zone, sub, typ, ip);
+                        let line: string = str_concat(&k, &": ");
+                        let lined: string = str_concat(&line, &expanded);
+                        let with_nl: string = str_concat(&lined, &"\n");
+                        out = str_concat(&out, &with_nl);
+                    }
+                    None => {
+                        return Err("webhook header key missing");
+                    }
+                }
+                i = i + 1;
+            }
+            return Ok(move out);
+        }
+    }
+}
+
+pub fn webhook_update(net: &Net, env: &Env, raw: &string, pi: int64, ei: int64, typ: &string, ip: &string, dry: bool) -> Result<string, string> effect(net, env, trap) {
+    let domain: string = entry_field(raw, ei, &"name");
+    let zone_in: string = entry_field(raw, ei, &"zone");
+    let zone: string = resolved_zone(&domain, &zone_in);
+    let sub: string = host_of(&domain, &zone_in);
+    let over: string = option_field(raw, ei, &"url");
+    let base: string = cred_field(raw, pi, &"url");
+    let mut tpl_raw: string = str_concat(&base, &"");
+    if !eq(&over, &"") {
+        tpl_raw = str_concat(&over, &"");
+    }
+    let tpl_res: Result<string, string> = resolve_secret(env, &tpl_raw);
+    let mut tpl: string = "";
+    match move tpl_res {
+        Ok(v: string) => {
+            tpl = move v;
+        }
+        Err(msg: string) => {
+            return Err(move msg);
+        }
+    }
+    let target: string = expand_query(&tpl, &domain, &zone, &sub, typ, ip);
+    if !http_url_ok(&target) {
+        return Err("webhook url must start with http:// or https://");
+    }
+    let headers_in: string = cred_field(raw, pi, &"headers");
+    let headers_secret: Result<string, string> = resolve_secret(env, &headers_in);
+    let mut headers_raw: string = "";
+    match move headers_secret {
+        Ok(v: string) => {
+            headers_raw = move v;
+        }
+        Err(msg: string) => {
+            return Err(move msg);
+        }
+    }
+    if dry {
+        let checked: Result<string, string> = header_lines(&headers_raw, &domain, &zone, &sub, typ, ip);
+        match move checked {
+            Ok(_) => {
+                return Ok(outcome(&"updated", &"", ip, true));
+            }
+            Err(msg: string) => {
+                return Err(move msg);
+            }
+        }
+    }
+    let method_raw: string = cred_field(raw, pi, &"method");
+    let method_trim: string = str_trim(&method_raw);
+    let method_l: string = str_lower(&method_trim);
+    let mut method: string = "GET";
+    if eq(&method_l, &"post") {
+        method = "POST";
+    } else {
+        if eq(&method_l, &"put") {
+            method = "PUT";
+        } else {
+            if eq(&method_l, &"patch") {
+                method = "PATCH";
+            } else {
+                if eq(&method_l, &"head") {
+                    method = "HEAD";
+                }
+            }
+        }
+    }
+    let mut body: string = "";
+    if !eq(&method, &"GET") {
+        if !eq(&method, &"HEAD") {
+            let body_in: string = cred_field(raw, pi, &"body");
+            let body_secret: Result<string, string> = resolve_secret(env, &body_in);
+            match move body_secret {
+                Ok(body_tpl: string) => {
+                    if !eq(&body_tpl, &"") {
+                        body = expand_raw(&body_tpl, &domain, &zone, &sub, typ, ip);
+                    }
+                }
+                Err(msg: string) => {
+                    return Err(move msg);
+                }
+            }
+        }
+    }
+    let built: Result<string, string> = header_lines(&headers_raw, &domain, &zone, &sub, typ, ip);
+    match move built {
+        Ok(headers: string) => {
+            let got: Result<string, string> = http_exchange(net, &method, &target, &headers, &body);
+            match move got {
+                Ok(packed: string) => {
+                    let body_res: Result<string, string> = http_ok_body(&packed, &"webhook");
+                    match move body_res {
+                        Ok(text: string) => {
+                            let expect_raw: string = cred_field(raw, pi, &"expect_regex");
+                            let expect: string = str_trim(&expect_raw);
+                            if !eq(&expect, &"") {
+                                let matched: Result<int64, string> = regex_match(&expect, &text);
+                                match move matched {
+                                    Ok(n: int64) => {
+                                        if n != 1 {
+                                            return Err("webhook response did not match");
+                                        }
+                                    }
+                                    Err(rmsg: string) => {
+                                        return Err(move rmsg);
+                                    }
+                                }
+                            }
+                            return Ok(outcome(&"updated", &"", ip, false));
+                        }
+                        Err(emsg: string) => {
+                            return Err(move emsg);
+                        }
+                    }
+                }
+                Err(msg: string) => {
+                    return Err(move msg);
+                }
+            }
+        }
+        Err(msg: string) => {
+            return Err(move msg);
+        }
+    }
+}
+
+pub fn webhook_verify(env: &Env, raw: &string, pi: int64) -> Result<string, string> effect(env, trap) {
+    let url_res: Result<string, string> = must_cred(env, raw, pi, &"url");
+    match move url_res {
+        Ok(url: string) => {
+            let sample: string = expand_raw(&url, &"example.com", &"example.com", &"@", &"A", &"203.0.113.1");
+            if !http_url_ok(&sample) {
+                return Err("webhook: invalid URL template");
+            }
+            let headers_res: Result<string, string> = cred(env, raw, pi, &"headers");
+            match move headers_res {
+                Ok(headers: string) => {
+                    let trimmed: string = str_trim(&headers);
+                    if !eq(&trimmed, &"") {
+                        if !has_prefix(&trimmed, &"{") {
+                            return Err("webhook: invalid headers JSON");
+                        }
+                        let nopt: Option<int64> = json_len(&trimmed, &"");
+                        match move nopt {
+                            None => {
+                                return Err("webhook: invalid headers JSON");
+                            }
+                            Some(_) => {}
+                        }
+                    }
+                    let rx_res: Result<string, string> = cred(env, raw, pi, &"expect_regex");
+                    match move rx_res {
+                        Ok(rx: string) => {
+                            let pat: string = str_trim(&rx);
+                            if eq(&pat, &"") {
+                                return Ok("ok");
+                            }
+                            let compiled: Result<int64, string> = regex_match(&pat, &"");
+                            match move compiled {
+                                Ok(_) => {
+                                    return Ok("ok");
+                                }
+                                Err(msg: string) => {
+                                    let wrapped: string = str_concat(&"webhook: invalid expect_regex: ", &msg);
+                                    return Err(move wrapped);
+                                }
+                            }
+                        }
+                        Err(msg: string) => {
+                            return Err(move msg);
+                        }
+                    }
+                }
+                Err(msg: string) => {
+                    return Err(move msg);
+                }
+            }
+        }
+        Err(msg: string) => {
+            return Err(move msg);
+        }
+    }
+}

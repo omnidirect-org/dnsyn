@@ -1,0 +1,389 @@
+use "text.bur";
+use "config.bur";
+use "wire.bur";
+use "http.bur";
+
+fn bearer(token: &string) -> string effect() {
+    let value: string = str_concat(&"Bearer ", token);
+    let line: string = hdr(&"Authorization", &value);
+    return str_concat(&line, &"Accept: application/json\n");
+}
+
+fn with_json(headers: &string) -> string effect() {
+    return str_concat(headers, &"Content-Type: application/json\n");
+}
+
+fn ttl_same(raw_ttl: int64, existing: &string, want: int64) -> bool effect(trap) {
+    if raw_ttl == 0 {
+        return true;
+    }
+    let parsed: Option<int64> = string_to_int(existing);
+    match move parsed {
+        Some(n: int64) => {
+            return n == want;
+        }
+        None => {
+            return false;
+        }
+    }
+}
+
+pub fn gandi_verify(net: &Net, env: &Env, raw: &string, pi: int64) -> Result<string, string> effect(net, env, trap) {
+    let token: Result<string, string> = must_cred(env, raw, pi, &"api_token");
+    match move token {
+        Ok(tok: string) => {
+            let base: Result<string, string> = service_base(env, raw, pi, &"https://api.gandi.net/v5/livedns");
+            match move base {
+                Ok(root: string) => {
+                    let url: string = str_concat(&root, &"/domains");
+                    let got: Result<string, string> = http_exchange(net, &"GET", &url, &bearer(&tok), &"");
+                    match move got {
+                        Ok(packed: string) => {
+                            let body: Result<string, string> = http_ok_body(&packed, &"gandi verify");
+                            match move body {
+                                Ok(_) => { return Ok("ok"); }
+                                Err(msg: string) => { return Err(move msg); }
+                            }
+                        }
+                        Err(msg: string) => { return Err(move msg); }
+                    }
+                }
+                Err(msg: string) => { return Err(move msg); }
+            }
+        }
+        Err(msg: string) => { return Err(move msg); }
+    }
+}
+
+pub fn gandi_update(net: &Net, env: &Env, raw: &string, pi: int64, ei: int64, typ: &string, ip: &string, dry: bool) -> Result<string, string> effect(net, env, trap) {
+    let token: Result<string, string> = must_cred(env, raw, pi, &"api_token");
+    match move token {
+        Ok(tok: string) => {
+            let base: Result<string, string> = service_base(env, raw, pi, &"https://api.gandi.net/v5/livedns");
+            match move base {
+                Ok(root: string) => {
+                    let domain: string = entry_field(raw, ei, &"name");
+                    let zone_in: string = entry_field(raw, ei, &"zone");
+                    let sub: string = host_of(&domain, &zone_in);
+                    let zone: string = resolved_zone(&domain, &zone_in);
+                    let raw_ttl: int64 = entry_ttl_raw(raw, ei);
+                    let ttl: int64 = effective_ttl(raw, ei, 300);
+                    let mut url: string = str_concat(&root, &"/domains/");
+                    url = str_concat(&url, &url_encode(&zone));
+                    url = str_concat(&url, &"/records/");
+                    url = str_concat(&url, &url_encode(&sub));
+                    url = str_concat(&url, &"/");
+                    url = str_concat(&url, &url_encode(typ));
+                    let headers: string = bearer(&tok);
+                    let got: Result<string, string> = http_exchange(net, &"GET", &url, &headers, &"");
+                    match move got {
+                        Ok(packed: string) => {
+                            let status: int64 = packed_status(&packed);
+                            let body: string = packed_body(&packed);
+                            if status != 404 {
+                                if status < 200 { return Err("gandi get record"); }
+                                if status >= 300 { return Err("gandi get record"); }
+                            }
+                            let mut action: string = "created";
+                            let mut old: string = "";
+                            if status != 404 {
+                                old = json_string(&body, &"rrset_values.0");
+                                if !eq(&old, &"") {
+                                    let old_ttl: string = json_string(&body, &"rrset_ttl");
+                                    if eq(&old, ip) {
+                                        if ttl_same(raw_ttl, &old_ttl, ttl) {
+                                            return Ok(outcome(&"skipped", &old, ip, dry));
+                                        }
+                                    }
+                                    action = "updated";
+                                }
+                            }
+                            if dry {
+                                return Ok(outcome(&action, &old, ip, true));
+                            }
+                            let ttl_s: string = int_to_string(ttl);
+                            let mut payload: string = "{\"rrset_ttl\":";
+                            payload = str_concat(&payload, &ttl_s);
+                            payload = str_concat(&payload, &",\"rrset_values\":[");
+                            payload = str_concat(&payload, &quote_json(ip));
+                            payload = str_concat(&payload, &"]}");
+                            let put: Result<string, string> = http_exchange(net, &"PUT", &url, &with_json(&headers), &payload);
+                            match move put {
+                                Ok(pp: string) => {
+                                    let done: Result<string, string> = http_ok_body(&pp, &"gandi put record");
+                                    match move done {
+                                        Ok(_) => { return Ok(outcome(&action, &old, ip, false)); }
+                                        Err(msg: string) => { return Err(move msg); }
+                                    }
+                                }
+                                Err(msg: string) => { return Err(move msg); }
+                            }
+                        }
+                        Err(msg: string) => { return Err(move msg); }
+                    }
+                }
+                Err(msg: string) => { return Err(move msg); }
+            }
+        }
+        Err(msg: string) => { return Err(move msg); }
+    }
+}
+
+pub fn godaddy_verify(net: &Net, env: &Env, raw: &string, pi: int64) -> Result<string, string> effect(net, env, trap) {
+    let key: Result<string, string> = must_cred(env, raw, pi, &"api_key");
+    let secret: Result<string, string> = must_cred(env, raw, pi, &"api_secret");
+    match move key {
+        Ok(k: string) => {
+            match move secret {
+                Ok(s: string) => {
+                    let base: Result<string, string> = service_base(env, raw, pi, &"https://api.godaddy.com/v1");
+                    match move base {
+                        Ok(root: string) => {
+                            let url: string = str_concat(&root, &"/domains?limit=1");
+                            let value: string = str_concat(&"sso-key ", &k);
+                            let value2: string = str_concat(&value, &":");
+                            let value3: string = str_concat(&value2, &s);
+                            let got: Result<string, string> = http_exchange(net, &"GET", &url, &bearer_raw(&value3), &"");
+                            match move got {
+                                Ok(packed: string) => {
+                                    let body: Result<string, string> = http_ok_body(&packed, &"godaddy verify");
+                                    match move body {
+                                        Ok(_) => { return Ok("ok"); }
+                                        Err(msg: string) => { return Err(move msg); }
+                                    }
+                                }
+                                Err(msg: string) => { return Err(move msg); }
+                            }
+                        }
+                        Err(msg: string) => { return Err(move msg); }
+                    }
+                }
+                Err(msg: string) => { return Err(move msg); }
+            }
+        }
+        Err(msg: string) => { return Err(move msg); }
+    }
+}
+
+fn bearer_raw(value: &string) -> string effect() {
+    let line: string = hdr(&"Authorization", value);
+    return str_concat(&line, &"Accept: application/json\n");
+}
+
+pub fn godaddy_update(net: &Net, env: &Env, raw: &string, pi: int64, ei: int64, typ: &string, ip: &string, dry: bool) -> Result<string, string> effect(net, env, trap) {
+    let key: Result<string, string> = must_cred(env, raw, pi, &"api_key");
+    let secret: Result<string, string> = must_cred(env, raw, pi, &"api_secret");
+    match move key {
+        Ok(k: string) => {
+            match move secret {
+                Ok(s: string) => {
+                    let base: Result<string, string> = service_base(env, raw, pi, &"https://api.godaddy.com/v1");
+                    match move base {
+                        Ok(root: string) => {
+                            let domain: string = entry_field(raw, ei, &"name");
+                            let zone_in: string = entry_field(raw, ei, &"zone");
+                            let sub: string = host_of(&domain, &zone_in);
+                            let zone: string = resolved_zone(&domain, &zone_in);
+                            let raw_ttl: int64 = entry_ttl_raw(raw, ei);
+                            let ttl: int64 = effective_ttl(raw, ei, 600);
+                            let mut url: string = str_concat(&root, &"/domains/");
+                            url = str_concat(&url, &url_encode(&zone));
+                            url = str_concat(&url, &"/records/");
+                            url = str_concat(&url, &url_encode(typ));
+                            url = str_concat(&url, &"/");
+                            url = str_concat(&url, &url_encode(&sub));
+                            let value: string = str_concat(&"sso-key ", &k);
+                            let value2: string = str_concat(&value, &":");
+                            let value3: string = str_concat(&value2, &s);
+                            let headers: string = bearer_raw(&value3);
+                            let got: Result<string, string> = http_exchange(net, &"GET", &url, &headers, &"");
+                            match move got {
+                                Ok(packed: string) => {
+                                    let status: int64 = packed_status(&packed);
+                                    let body: string = packed_body(&packed);
+                                    if status != 404 {
+                                        if status < 200 { return Err("godaddy get record"); }
+                                        if status >= 300 { return Err("godaddy get record"); }
+                                    }
+                                    let mut action: string = "created";
+                                    let mut old: string = "";
+                                    if status != 404 {
+                                        old = json_string(&body, &"0.data");
+                                        if !eq(&old, &"") {
+                                            let old_ttl: string = json_string(&body, &"0.ttl");
+                                            if eq(&old, ip) {
+                                                if ttl_same(raw_ttl, &old_ttl, ttl) {
+                                                    return Ok(outcome(&"skipped", &old, ip, dry));
+                                                }
+                                            }
+                                            action = "updated";
+                                        }
+                                    }
+                                    if dry { return Ok(outcome(&action, &old, ip, true)); }
+                                    let ttl_s: string = int_to_string(ttl);
+                                    let mut payload: string = "[{\"data\":";
+                                    payload = str_concat(&payload, &quote_json(ip));
+                                    payload = str_concat(&payload, &",\"ttl\":");
+                                    payload = str_concat(&payload, &ttl_s);
+                                    payload = str_concat(&payload, &"}]");
+                                    let put: Result<string, string> = http_exchange(net, &"PUT", &url, &with_json(&headers), &payload);
+                                    match move put {
+                                        Ok(pp: string) => {
+                                            let done: Result<string, string> = http_ok_body(&pp, &"godaddy put record");
+                                            match move done {
+                                                Ok(_) => { return Ok(outcome(&action, &old, ip, false)); }
+                                                Err(msg: string) => { return Err(move msg); }
+                                            }
+                                        }
+                                        Err(msg: string) => { return Err(move msg); }
+                                    }
+                                }
+                                Err(msg: string) => { return Err(move msg); }
+                            }
+                        }
+                        Err(msg: string) => { return Err(move msg); }
+                    }
+                }
+                Err(msg: string) => { return Err(move msg); }
+            }
+        }
+        Err(msg: string) => { return Err(move msg); }
+    }
+}
+
+pub fn do_verify(net: &Net, env: &Env, raw: &string, pi: int64) -> Result<string, string> effect(net, env, trap) {
+    let token: Result<string, string> = must_cred(env, raw, pi, &"api_token");
+    match move token {
+        Ok(tok: string) => {
+            let base: Result<string, string> = service_base(env, raw, pi, &"https://api.digitalocean.com/v2");
+            match move base {
+                Ok(root: string) => {
+                    let url: string = str_concat(&root, &"/account");
+                    let got: Result<string, string> = http_exchange(net, &"GET", &url, &bearer(&tok), &"");
+                    match move got {
+                        Ok(packed: string) => {
+                            let body: Result<string, string> = http_ok_body(&packed, &"digitalocean verify");
+                            match move body {
+                                Ok(_) => { return Ok("ok"); }
+                                Err(msg: string) => { return Err(move msg); }
+                            }
+                        }
+                        Err(msg: string) => { return Err(move msg); }
+                    }
+                }
+                Err(msg: string) => { return Err(move msg); }
+            }
+        }
+        Err(msg: string) => { return Err(move msg); }
+    }
+}
+
+pub fn do_update(net: &Net, env: &Env, raw: &string, pi: int64, ei: int64, typ: &string, ip: &string, dry: bool) -> Result<string, string> effect(net, env, trap) {
+    let token: Result<string, string> = must_cred(env, raw, pi, &"api_token");
+    match move token {
+        Ok(tok: string) => {
+            let base: Result<string, string> = service_base(env, raw, pi, &"https://api.digitalocean.com/v2");
+            match move base {
+                Ok(root: string) => {
+                    let domain: string = entry_field(raw, ei, &"name");
+                    let zone_in: string = entry_field(raw, ei, &"zone");
+                    let sub: string = host_of(&domain, &zone_in);
+                    let zone: string = resolved_zone(&domain, &zone_in);
+                    let fqdn: string = normalize_name(&domain);
+                    let raw_ttl: int64 = entry_ttl_raw(raw, ei);
+                    let ttl: int64 = effective_ttl(raw, ei, 300);
+                    let mut list: string = str_concat(&root, &"/domains/");
+                    list = str_concat(&list, &url_encode(&zone));
+                    list = str_concat(&list, &"/records?type=");
+                    list = str_concat(&list, &url_encode(typ));
+                    list = str_concat(&list, &"&name=");
+                    list = str_concat(&list, &url_encode(&fqdn));
+                    let headers: string = bearer(&tok);
+                    let got: Result<string, string> = http_exchange(net, &"GET", &list, &headers, &"");
+                    match move got {
+                        Ok(packed: string) => {
+                            let body: Result<string, string> = http_ok_body(&packed, &"digitalocean list records");
+                            match move body {
+                                Ok(text: string) => {
+                                    let n: int64 = json_count(&text, &"domain_records");
+                                    let mut i: int64 = 0;
+                                    let mut found: bool = false;
+                                    let mut old: string = "";
+                                    let mut rid: string = "";
+                                    let mut old_ttl: string = "";
+                                    while i < n {
+                                        let path: string = index_path(&"domain_records", i);
+                                        let name: string = json_string(&text, &str_concat(&path, &".name"));
+                                        let rtype: string = json_string(&text, &str_concat(&path, &".type"));
+                                        if eqi(&name, &sub) {
+                                            if eq(&rtype, typ) {
+                                                found = true;
+                                                old = json_string(&text, &str_concat(&path, &".data"));
+                                                rid = json_string(&text, &str_concat(&path, &".id"));
+                                                old_ttl = json_string(&text, &str_concat(&path, &".ttl"));
+                                                i = n;
+                                            }
+                                        }
+                                        if i < n {
+                                            i = i + 1;
+                                        }
+                                    }
+                                    let ttl_s: string = int_to_string(ttl);
+                                    let mut payload: string = "{\"type\":";
+                                    payload = str_concat(&payload, &quote_json(typ));
+                                    payload = str_concat(&payload, &",\"name\":");
+                                    payload = str_concat(&payload, &quote_json(&sub));
+                                    payload = str_concat(&payload, &",\"data\":");
+                                    payload = str_concat(&payload, &quote_json(ip));
+                                    payload = str_concat(&payload, &",\"ttl\":");
+                                    payload = str_concat(&payload, &ttl_s);
+                                    payload = str_concat(&payload, &"}");
+                                    let mut write_url: string = str_concat(&root, &"/domains/");
+                                    write_url = str_concat(&write_url, &url_encode(&zone));
+                                    write_url = str_concat(&write_url, &"/records");
+                                    if !found {
+                                        if dry { return Ok(outcome(&"created", &"", ip, true)); }
+                                        let post: Result<string, string> = http_exchange(net, &"POST", &write_url, &with_json(&headers), &payload);
+                                        match move post {
+                                            Ok(pp: string) => {
+                                                let done: Result<string, string> = http_ok_body(&pp, &"digitalocean create record");
+                                                match move done {
+                                                    Ok(_) => { return Ok(outcome(&"created", &"", ip, false)); }
+                                                    Err(msg: string) => { return Err(move msg); }
+                                                }
+                                            }
+                                            Err(msg: string) => { return Err(move msg); }
+                                        }
+                                    }
+                                    if eq(&old, ip) {
+                                        if ttl_same(raw_ttl, &old_ttl, ttl) {
+                                            return Ok(outcome(&"skipped", &old, ip, dry));
+                                        }
+                                    }
+                                    if dry { return Ok(outcome(&"updated", &old, ip, true)); }
+                                    write_url = str_concat(&write_url, &"/");
+                                    write_url = str_concat(&write_url, &url_encode(&rid));
+                                    let put: Result<string, string> = http_exchange(net, &"PUT", &write_url, &with_json(&headers), &payload);
+                                    match move put {
+                                        Ok(pp: string) => {
+                                            let done: Result<string, string> = http_ok_body(&pp, &"digitalocean update record");
+                                            match move done {
+                                                Ok(_) => { return Ok(outcome(&"updated", &old, ip, false)); }
+                                                Err(msg: string) => { return Err(move msg); }
+                                            }
+                                        }
+                                        Err(msg: string) => { return Err(move msg); }
+                                    }
+                                }
+                                Err(msg: string) => { return Err(move msg); }
+                            }
+                        }
+                        Err(msg: string) => { return Err(move msg); }
+                    }
+                }
+                Err(msg: string) => { return Err(move msg); }
+            }
+        }
+        Err(msg: string) => { return Err(move msg); }
+    }
+}

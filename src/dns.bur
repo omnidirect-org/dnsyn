@@ -1,0 +1,628 @@
+use "text.bur";
+
+fn hex_digit(n: int64) -> string effect(trap) {
+    let digits: string = "0123456789abcdef";
+    if n < 0 {
+        return "0";
+    }
+    if n > 15 {
+        return "f";
+    }
+    let end: int64 = n + 1;
+    return str_slice(&digits, n, end);
+}
+
+fn hex_nibble(ch: &string) -> int64 effect(trap) {
+    let digits: string = "0123456789abcdef";
+    let low: string = str_lower(ch);
+    let mut i: int64 = 0;
+    while i < 16 {
+        let end: int64 = i + 1;
+        let d: string = str_slice(&digits, i, end);
+        if eq(&d, &low) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return 0 - 1;
+}
+
+fn u8h(n: int64) -> string effect(trap) {
+    let v: int64 = n % 256;
+    let hi: int64 = v / 16;
+    let lo: int64 = v % 16;
+    let a: string = hex_digit(hi);
+    let b: string = hex_digit(lo);
+    return str_concat(&a, &b);
+}
+
+fn u16h(n: int64) -> string effect(trap) {
+    let v: int64 = n % 65536;
+    let hi: int64 = v / 256;
+    let lo: int64 = v % 256;
+    let a: string = u8h(hi);
+    let b: string = u8h(lo);
+    return str_concat(&a, &b);
+}
+
+fn u32h(n: int64) -> string effect(trap) {
+    let hi: int64 = n / 65536;
+    let lo: int64 = n % 65536;
+    let a: string = u16h(hi);
+    let b: string = u16h(lo);
+    return str_concat(&a, &b);
+}
+
+fn time48(secs: int64) -> string effect(trap) {
+    let hi: int64 = secs / 4294967296;
+    let lo: int64 = secs % 4294967296;
+    let a: string = u16h(hi);
+    let b: string = u32h(lo);
+    return str_concat(&a, &b);
+}
+
+fn byte_at(msg: &string, i: int64) -> int64 effect(trap) {
+    let n: int64 = len(msg);
+    let at: int64 = i * 2;
+    let end: int64 = at + 2;
+    if end > n {
+        return 0;
+    }
+    let pair: string = str_slice(msg, at, end);
+    let hi: string = str_slice(&pair, 0, 1);
+    let lo: string = str_slice(&pair, 1, 2);
+    let hv: int64 = hex_nibble(&hi);
+    let lv: int64 = hex_nibble(&lo);
+    if hv < 0 {
+        return 0;
+    }
+    if lv < 0 {
+        return 0;
+    }
+    return hv * 16 + lv;
+}
+
+fn u16_at(msg: &string, i: int64) -> int64 effect(trap) {
+    let hi: int64 = byte_at(msg, i);
+    let next: int64 = i + 1;
+    let lo: int64 = byte_at(msg, next);
+    return hi * 256 + lo;
+}
+
+fn dns_name(fqdn: &string) -> string effect(trap) {
+    let low: string = str_lower(fqdn);
+    let trimmed: string = str_trim(&low);
+    let mut bare: string = str_concat(&trimmed, &"");
+    if has_suffix(&bare, &".") {
+        bare = strip_suffix(&bare, &".");
+    }
+    if eq(&bare, &"") {
+        return "00";
+    }
+    let mut rest: string = str_concat(&bare, &"");
+    let mut out: string = "";
+    let mut guard: int64 = 0;
+    while guard < 64 {
+        if eq(&rest, &"") {
+            return str_concat(&out, &"00");
+        }
+        let dot: Option<int64> = str_find(&rest, &".");
+        match move dot {
+            Some(i: int64) => {
+                let label: string = str_slice(&rest, 0, i);
+                let n: int64 = len(&rest);
+                let next: int64 = i + 1;
+                let tail: string = str_slice(&rest, next, n);
+                let ln: int64 = len(&label);
+                out = str_concat(&out, &u8h(ln));
+                out = str_concat(&out, &utf8_hex(&label));
+                rest = move tail;
+            }
+            None => {
+                let ln2: int64 = len(&rest);
+                out = str_concat(&out, &u8h(ln2));
+                out = str_concat(&out, &utf8_hex(&rest));
+                rest = "";
+            }
+        }
+        guard = guard + 1;
+    }
+    return str_concat(&out, &"00");
+}
+
+fn header(id: int64, flags: int64, qd: int64, an: int64, ns: int64, ar: int64) -> string effect(trap) {
+    let a: string = u16h(id);
+    let b: string = u16h(flags);
+    let c: string = u16h(qd);
+    let d: string = u16h(an);
+    let e: string = u16h(ns);
+    let f: string = u16h(ar);
+    let p1: string = str_concat(&a, &b);
+    let p2: string = str_concat(&p1, &c);
+    let p3: string = str_concat(&p2, &d);
+    let p4: string = str_concat(&p3, &e);
+    return str_concat(&p4, &f);
+}
+
+fn question(name_hex: &string, qtype: int64, qclass: int64) -> string effect(trap) {
+    let t: string = u16h(qtype);
+    let c: string = u16h(qclass);
+    let mid: string = str_concat(name_hex, &t);
+    return str_concat(&mid, &c);
+}
+
+fn rr(name_hex: &string, typ: int64, class: int64, ttl: int64, rdata: &string) -> string effect(trap) {
+    let rdlen: int64 = len(rdata) / 2;
+    let t: string = u16h(typ);
+    let c: string = u16h(class);
+    let tl: string = u32h(ttl);
+    let n: string = u16h(rdlen);
+    let p1: string = str_concat(name_hex, &t);
+    let p2: string = str_concat(&p1, &c);
+    let p3: string = str_concat(&p2, &tl);
+    let p4: string = str_concat(&p3, &n);
+    return str_concat(&p4, rdata);
+}
+
+pub fn dns_query(id: int64, name: &string, qtype: int64) -> string effect(trap) {
+    let qn: string = dns_name(name);
+    let head: string = header(id, 256, 1, 0, 0, 0);
+    let q: string = question(&qn, qtype, 1);
+    return str_concat(&head, &q);
+}
+
+fn name_end(msg: &string, start: int64) -> int64 effect(trap) {
+    let mut p: int64 = start;
+    let mut g: int64 = 0;
+    let nbytes: int64 = len(msg) / 2;
+    while g < 128 {
+        if p >= nbytes {
+            return p;
+        }
+        let b: int64 = byte_at(msg, p);
+        if b == 0 {
+            return p + 1;
+        }
+        if b >= 192 {
+            return p + 2;
+        }
+        p = p + 1 + b;
+        g = g + 1;
+    }
+    return p;
+}
+
+pub fn dns_rcode(msg: &string) -> int64 effect(trap) {
+    let b: int64 = byte_at(msg, 3);
+    return b % 16;
+}
+
+pub fn dns_rcode_name(n: int64) -> string effect() {
+    if n == 0 { return "NOERROR"; }
+    if n == 1 { return "FORMERR"; }
+    if n == 2 { return "SERVFAIL"; }
+    if n == 3 { return "NXDOMAIN"; }
+    if n == 4 { return "NOTIMP"; }
+    if n == 5 { return "REFUSED"; }
+    if n == 6 { return "YXDOMAIN"; }
+    if n == 7 { return "YXRRSET"; }
+    if n == 8 { return "NXRRSET"; }
+    if n == 9 { return "NOTAUTH"; }
+    if n == 10 { return "NOTZONE"; }
+    return int_to_string(n);
+}
+
+pub fn dns_rdata(msg: &string, qtype: int64) -> string effect(trap) {
+    if len(msg) < 24 {
+        return "";
+    }
+    if dns_rcode(msg) != 0 {
+        return "";
+    }
+    let qd: int64 = u16_at(msg, 4);
+    let an: int64 = u16_at(msg, 6);
+    let mut p: int64 = 12;
+    let mut q: int64 = 0;
+    while q < qd {
+        p = name_end(msg, p);
+        p = p + 4;
+        q = q + 1;
+    }
+    let mut a: int64 = 0;
+    while a < an {
+        p = name_end(msg, p);
+        let typ: int64 = u16_at(msg, p);
+        p = p + 8;
+        let rdlen: int64 = u16_at(msg, p);
+        p = p + 2;
+        if typ == qtype {
+            let at: int64 = p * 2;
+            let endb: int64 = p + rdlen;
+            let end: int64 = endb * 2;
+            if end > len(msg) {
+                return "";
+            }
+            return str_slice(msg, at, end);
+        }
+        p = p + rdlen;
+        a = a + 1;
+    }
+    return "";
+}
+
+fn group_hex4(g: &string) -> Result<string, string> effect(trap) {
+    let n: int64 = len(g);
+    if n <= 0 {
+        return Err("bad ipv6");
+    }
+    if n > 4 {
+        return Err("bad ipv6");
+    }
+    let mut v: int64 = 0;
+    let mut i: int64 = 0;
+    while i < n {
+        let end: int64 = i + 1;
+        let ch: string = str_slice(g, i, end);
+        let d: int64 = hex_nibble(&ch);
+        if d < 0 {
+            return Err("bad ipv6");
+        }
+        v = v * 16 + d;
+        i = i + 1;
+    }
+    return Ok(u16h(v));
+}
+
+pub fn dns_ip_hex(ip: &string, qtype: int64) -> Result<string, string> effect(trap) {
+    if qtype == 28 {
+        return ipv6_hex(ip);
+    }
+    return ipv4_hex(ip);
+}
+
+fn ipv4_hex(ip: &string) -> Result<string, string> effect(trap) {
+    let parts: List<string> = str_split(ip, &".");
+    let n: int64 = list_len(&parts);
+    if n != 4 {
+        return Err("bad ipv4");
+    }
+    let mut out: string = "";
+    let mut i: int64 = 0;
+    while i < 4 {
+        let item: Option<string> = list_clone_at(&parts, i);
+        match move item {
+            Some(s: string) => {
+                let num: Option<int64> = string_to_int(&s);
+                match move num {
+                    Some(v: int64) => {
+                        if v < 0 {
+                            return Err("bad ipv4");
+                        }
+                        if v > 255 {
+                            return Err("bad ipv4");
+                        }
+                        out = str_concat(&out, &u8h(v));
+                    }
+                    None => {
+                        return Err("bad ipv4");
+                    }
+                }
+            }
+            None => {
+                return Err("bad ipv4");
+            }
+        }
+        i = i + 1;
+    }
+    return Ok(move out);
+}
+
+fn ipv6_hex(ip: &string) -> Result<string, string> effect(trap) {
+    let low: string = str_lower(ip);
+    if eq(&low, &"::") {
+        return Ok("00000000000000000000000000000000");
+    }
+    let parts: List<string> = str_split(&low, &":");
+    let n: int64 = list_len(&parts);
+    let mut left: string = "";
+    let mut right: string = "";
+    let mut nonempty: int64 = 0;
+    let mut gaps: int64 = 0;
+    let mut in_gap: bool = false;
+    let mut seen_gap: bool = false;
+    let mut i: int64 = 0;
+    while i < n {
+        let item: Option<string> = list_clone_at(&parts, i);
+        match move item {
+            Some(s: string) => {
+                if eq(&s, &"") {
+                    if !in_gap {
+                        gaps = gaps + 1;
+                        in_gap = true;
+                        seen_gap = true;
+                    }
+                } else {
+                    in_gap = false;
+                    if str_contains(&s, &".") {
+                        return Err("bad ipv6");
+                    }
+                    let gh: Result<string, string> = group_hex4(&s);
+                    match move gh {
+                        Ok(h: string) => {
+                            nonempty = nonempty + 1;
+                            if !seen_gap {
+                                left = str_concat(&left, &h);
+                            } else {
+                                right = str_concat(&right, &h);
+                            }
+                        }
+                        Err(msg: string) => {
+                            return Err(move msg);
+                        }
+                    }
+                }
+            }
+            None => {
+                return Err("bad ipv6");
+            }
+        }
+        i = i + 1;
+    }
+    if gaps > 1 {
+        return Err("bad ipv6");
+    }
+    let zeros: int64 = 8 - nonempty;
+    if !seen_gap {
+        if nonempty != 8 {
+            return Err("bad ipv6");
+        }
+    } else {
+        if zeros < 1 {
+            return Err("bad ipv6");
+        }
+    }
+    let mut z: string = "";
+    let mut k: int64 = 0;
+    while k < zeros {
+        z = str_concat(&z, &"0000");
+        k = k + 1;
+    }
+    let mid: string = str_concat(&left, &z);
+    return Ok(str_concat(&mid, &right));
+}
+
+fn group_text(hex32: &string, index: int64) -> string effect(trap) {
+    let at: int64 = index * 4;
+    let end: int64 = at + 4;
+    let g: string = str_slice(hex32, at, end);
+    let mut i: int64 = 0;
+    while i < 3 {
+        let e: int64 = i + 1;
+        let ch: string = str_slice(&g, i, e);
+        if !eq(&ch, &"0") {
+            return str_slice(&g, i, 4);
+        }
+        i = i + 1;
+    }
+    return str_slice(&g, 3, 4);
+}
+
+fn group_is_zero(hex32: &string, index: int64) -> bool effect(trap) {
+    let at: int64 = index * 4;
+    let end: int64 = at + 4;
+    let g: string = str_slice(hex32, at, end);
+    return eq(&g, &"0000");
+}
+
+pub fn dns_ip_text(rdata: &string, qtype: int64) -> string effect(trap) {
+    if qtype == 1 {
+        if len(rdata) != 8 {
+            return "";
+        }
+        let mut out: string = "";
+        let mut i: int64 = 0;
+        while i < 4 {
+            let at: int64 = i * 2;
+            let end: int64 = at + 2;
+            let pair: string = str_slice(rdata, at, end);
+            let b: int64 = byte_at(&pair, 0);
+            if i > 0 {
+                out = str_concat(&out, &".");
+            }
+            out = str_concat(&out, &int_to_string(b));
+            i = i + 1;
+        }
+        return out;
+    }
+    if len(rdata) != 32 {
+        return "";
+    }
+    let mut best_at: int64 = 0 - 1;
+    let mut best_len: int64 = 0;
+    let mut scan: int64 = 0;
+    while scan < 8 {
+        if group_is_zero(rdata, scan) {
+            let start: int64 = scan;
+            while scan < 8 {
+                if group_is_zero(rdata, scan) {
+                    scan = scan + 1;
+                } else {
+                    break;
+                }
+            }
+            let ln: int64 = scan - start;
+            if ln > best_len {
+                best_len = ln;
+                best_at = start;
+            }
+        } else {
+            scan = scan + 1;
+        }
+    }
+    if best_len < 2 {
+        best_at = 0 - 1;
+    }
+    let mut out: string = "";
+    let mut g: int64 = 0;
+    while g < 8 {
+        if g == best_at {
+            if eq(&out, &"") {
+                out = "::";
+            } else {
+                out = str_concat(&out, &"::");
+            }
+            g = g + best_len;
+        } else {
+            if !eq(&out, &"") {
+                if !has_suffix(&out, &":") {
+                    out = str_concat(&out, &":");
+                }
+            }
+            out = str_concat(&out, &group_text(rdata, g));
+            g = g + 1;
+        }
+    }
+    return out;
+}
+
+fn mac_hex(alg: &string, key_hex: &string, data_hex: &string) -> Result<string, string> effect() {
+    if eq(alg, &"hmac-sha512") {
+        return hmac_sha512(key_hex, data_hex);
+    }
+    if eq(alg, &"hmac-sha1") {
+        return hmac_sha1(key_hex, data_hex);
+    }
+    if has_prefix(alg, &"hmac-md5") {
+        return hmac_md5(key_hex, data_hex);
+    }
+    return hmac_sha256(key_hex, data_hex);
+}
+
+pub fn dns_update(id: int64, zone: &string, fqdn: &string, qtype: int64, ttl: int64, rdata: &string, key_name: &string, alg: &string, secret_hex: &string, secs: int64) -> Result<string, string> effect(trap) {
+    let zn: string = dns_name(zone);
+    let nn: string = dns_name(fqdn);
+    let kn: string = dns_name(key_name);
+    let an: string = dns_name(alg);
+    let zone_q: string = question(&zn, 6, 1);
+    let remove: string = rr(&nn, qtype, 255, 0, &"");
+    let insert: string = rr(&nn, qtype, 1, ttl, rdata);
+    let mut body: string = str_concat(&zone_q, &remove);
+    body = str_concat(&body, &insert);
+    let head0: string = header(id, 10240, 1, 0, 2, 0);
+    let msg: string = str_concat(&head0, &body);
+    let mut vars: string = str_concat(&kn, &u16h(255));
+    vars = str_concat(&vars, &u32h(0));
+    vars = str_concat(&vars, &an);
+    vars = str_concat(&vars, &time48(secs));
+    vars = str_concat(&vars, &u16h(300));
+    vars = str_concat(&vars, &u16h(0));
+    vars = str_concat(&vars, &u16h(0));
+    let mac_in: string = str_concat(&msg, &vars);
+    let signed: Result<string, string> = mac_hex(alg, secret_hex, &mac_in);
+    match move signed {
+        Ok(mac: string) => {
+            let mac_len: int64 = len(&mac) / 2;
+            let mut rd: string = str_concat(&an, &time48(secs));
+            rd = str_concat(&rd, &u16h(300));
+            rd = str_concat(&rd, &u16h(mac_len));
+            rd = str_concat(&rd, &mac);
+            rd = str_concat(&rd, &u16h(id));
+            rd = str_concat(&rd, &u16h(0));
+            rd = str_concat(&rd, &u16h(0));
+            let extra: string = rr(&kn, 250, 255, 0, &rd);
+            let head1: string = header(id, 10240, 1, 0, 2, 1);
+            let wired: string = str_concat(&head1, &body);
+            return Ok(str_concat(&wired, &extra));
+        }
+        Err(msg: string) => {
+            return Err(move msg);
+        }
+    }
+}
+
+pub fn dns_host(addr: &string) -> string effect(trap) {
+    let s: string = str_trim(addr);
+    if has_prefix(&s, &"[") {
+        let end: Option<int64> = str_find(&s, &"]");
+        match move end {
+            Some(i: int64) => {
+                if i <= 1 {
+                    return "";
+                }
+                return str_slice(&s, 1, i);
+            }
+            None => {
+                return str_concat(&s, &"");
+            }
+        }
+    }
+    let parts: List<string> = str_split(&s, &":");
+    let n: int64 = list_len(&parts);
+    if n == 2 {
+        let item: Option<string> = list_clone_at(&parts, 0);
+        match move item {
+            Some(h: string) => {
+                return h;
+            }
+            None => {
+                return str_concat(&s, &"");
+            }
+        }
+    }
+    return s;
+}
+
+pub fn dns_port(addr: &string) -> int64 effect(trap) {
+    let s: string = str_trim(addr);
+    if has_prefix(&s, &"[") {
+        let end: Option<int64> = str_find(&s, &"]");
+        match move end {
+            Some(i: int64) => {
+                let n: int64 = len(&s);
+                let at: int64 = i + 1;
+                if at >= n {
+                    return 53;
+                }
+                let tail: string = str_slice(&s, at, n);
+                if has_prefix(&tail, &":") {
+                    let num: string = strip_prefix(&tail, &":");
+                    let parsed: Option<int64> = string_to_int(&num);
+                    match move parsed {
+                        Some(p: int64) => {
+                            return p;
+                        }
+                        None => {
+                            return 53;
+                        }
+                    }
+                }
+                return 53;
+            }
+            None => {
+                return 53;
+            }
+        }
+    }
+    let parts: List<string> = str_split(&s, &":");
+    let n: int64 = list_len(&parts);
+    if n == 2 {
+        let item: Option<string> = list_clone_at(&parts, 1);
+        match move item {
+            Some(p: string) => {
+                let parsed: Option<int64> = string_to_int(&p);
+                match move parsed {
+                    Some(v: int64) => {
+                        return v;
+                    }
+                    None => {
+                        return 53;
+                    }
+                }
+            }
+            None => {
+                return 53;
+            }
+        }
+    }
+    return 53;
+}

@@ -1,0 +1,518 @@
+use "text.bur";
+use "config.bur";
+use "wire.bur";
+use "http.bur";
+
+fn with_json(headers: &string) -> string effect() {
+    return str_concat(headers, &"Content-Type: application/json\n");
+}
+
+fn ttl_same(raw_ttl: int64, existing: &string, want: int64) -> bool effect(trap) {
+    if raw_ttl == 0 { return true; }
+    let parsed: Option<int64> = string_to_int(existing);
+    match move parsed {
+        Some(n: int64) => { return n == want; }
+        None => { return false; }
+    }
+}
+
+pub fn bunny_verify(net: &Net, env: &Env, raw: &string, pi: int64) -> Result<string, string> effect(net, env, trap) {
+    let key: Result<string, string> = must_cred(env, raw, pi, &"api_key");
+    match move key {
+        Ok(k: string) => {
+            let base: Result<string, string> = service_base(env, raw, pi, &"https://api.bunny.net");
+            match move base {
+                Ok(root: string) => {
+                    let url: string = str_concat(&root, &"/dnszone?page=1&perPage=1");
+                    let headers: string = str_concat(&hdr(&"AccessKey", &k), &"Accept: application/json\n");
+                    let got: Result<string, string> = http_exchange(net, &"GET", &url, &headers, &"");
+                    match move got {
+                        Ok(packed: string) => {
+                            let body: Result<string, string> = http_ok_body(&packed, &"bunny verify");
+                            match move body {
+                                Ok(_) => { return Ok("ok"); }
+                                Err(msg: string) => { return Err(move msg); }
+                            }
+                        }
+                        Err(msg: string) => { return Err(move msg); }
+                    }
+                }
+                Err(msg: string) => { return Err(move msg); }
+            }
+        }
+        Err(msg: string) => { return Err(move msg); }
+    }
+}
+
+pub fn bunny_update(net: &Net, env: &Env, raw: &string, pi: int64, ei: int64, typ: &string, ip: &string, dry: bool) -> Result<string, string> effect(net, env, trap) {
+    let key: Result<string, string> = must_cred(env, raw, pi, &"api_key");
+    match move key {
+        Ok(k: string) => {
+            let base: Result<string, string> = service_base(env, raw, pi, &"https://api.bunny.net");
+            match move base {
+                Ok(root: string) => {
+                    let domain: string = entry_field(raw, ei, &"name");
+                    let zone_in: string = entry_field(raw, ei, &"zone");
+                    let mut sub: string = host_of(&domain, &zone_in);
+                    let zone: string = resolved_zone(&domain, &zone_in);
+                    if eq(&sub, &"@") { sub = ""; }
+                    let raw_ttl: int64 = entry_ttl_raw(raw, ei);
+                    let ttl: int64 = effective_ttl(raw, ei, 300);
+                    let mut tcode: string = "0";
+                    if eq(typ, &"AAAA") { tcode = "1"; }
+                    let headers: string = str_concat(&hdr(&"AccessKey", &k), &"Accept: application/json\n");
+                    let mut url: string = str_concat(&root, &"/dnszone?search=");
+                    url = str_concat(&url, &url_encode(&zone));
+                    let got: Result<string, string> = http_exchange(net, &"GET", &url, &headers, &"");
+                    match move got {
+                        Ok(packed: string) => {
+                            let body: Result<string, string> = http_ok_body(&packed, &"bunny lookup zone");
+                            match move body {
+                                Ok(text: string) => {
+                                    let n: int64 = json_count(&text, &"Items");
+                                    let mut i: int64 = 0;
+                                    let mut zid: string = "";
+                                    while i < n {
+                                        let path: string = index_path(&"Items", i);
+                                        let name: string = json_string(&text, &str_concat(&path, &".Domain"));
+                                        if eqi(&name, &zone) {
+                                            zid = json_string(&text, &str_concat(&path, &".Id"));
+                                            i = n;
+                                        }
+                                        if i < n { i = i + 1; }
+                                    }
+                                    if eq(&zid, &"") {
+                                        let msg: string = str_concat(&"bunny zone not found ", &zone);
+                                        return Err(move msg);
+                                    }
+                                    let mut old: string = "";
+                                    let mut rid: string = "";
+                                    let mut old_ttl: string = "";
+                                    let mut found: bool = false;
+                                    i = 0;
+                                    while i < n {
+                                        let zpath: string = index_path(&"Items", i);
+                                        let zname: string = json_string(&text, &str_concat(&zpath, &".Domain"));
+                                        if eqi(&zname, &zone) {
+                                            let recs: string = str_concat(&zpath, &".Records");
+                                            let rn: int64 = json_count(&text, &recs);
+                                            let mut r: int64 = 0;
+                                            while r < rn {
+                                                let rp: string = index_path(&recs, r);
+                                                let rname: string = json_string(&text, &str_concat(&rp, &".Name"));
+                                                let rtype: string = json_string(&text, &str_concat(&rp, &".Type"));
+                                                if eqi(&rname, &sub) {
+                                                    if eq(&rtype, &tcode) {
+                                                        found = true;
+                                                        old = json_string(&text, &str_concat(&rp, &".Value"));
+                                                        rid = json_string(&text, &str_concat(&rp, &".Id"));
+                                                        old_ttl = json_string(&text, &str_concat(&rp, &".Ttl"));
+                                                        r = rn;
+                                                    }
+                                                }
+                                                if r < rn { r = r + 1; }
+                                            }
+                                            i = n;
+                                        }
+                                        if i < n { i = i + 1; }
+                                    }
+                                    let ttl_s: string = int_to_string(ttl);
+                                    let mut payload: string = "{\"Type\":";
+                                    payload = str_concat(&payload, &tcode);
+                                    payload = str_concat(&payload, &",\"Name\":");
+                                    payload = str_concat(&payload, &quote_json(&sub));
+                                    payload = str_concat(&payload, &",\"Value\":");
+                                    payload = str_concat(&payload, &quote_json(ip));
+                                    payload = str_concat(&payload, &",\"Ttl\":");
+                                    payload = str_concat(&payload, &ttl_s);
+                                    if found {
+                                        payload = str_concat(&payload, &",\"Id\":");
+                                        payload = str_concat(&payload, &rid);
+                                    }
+                                    payload = str_concat(&payload, &"}");
+                                    if !found {
+                                        if dry { return Ok(outcome(&"created", &"", ip, true)); }
+                                        let mut create: string = str_concat(&root, &"/dnszone/");
+                                        create = str_concat(&create, &url_encode(&zid));
+                                        create = str_concat(&create, &"/records");
+                                        let put: Result<string, string> = http_exchange(net, &"PUT", &create, &with_json(&headers), &payload);
+                                        match move put {
+                                            Ok(pp: string) => {
+                                                let done: Result<string, string> = http_ok_body(&pp, &"bunny create record");
+                                                match move done {
+                                                    Ok(_) => { return Ok(outcome(&"created", &"", ip, false)); }
+                                                    Err(msg: string) => { return Err(move msg); }
+                                                }
+                                            }
+                                            Err(msg: string) => { return Err(move msg); }
+                                        }
+                                    }
+                                    if eq(&old, ip) {
+                                        if ttl_same(raw_ttl, &old_ttl, ttl) {
+                                            return Ok(outcome(&"skipped", &old, ip, dry));
+                                        }
+                                    }
+                                    if dry { return Ok(outcome(&"updated", &old, ip, true)); }
+                                    let mut upd: string = str_concat(&root, &"/dnszone/");
+                                    upd = str_concat(&upd, &url_encode(&zid));
+                                    upd = str_concat(&upd, &"/records/");
+                                    upd = str_concat(&upd, &url_encode(&rid));
+                                    let post: Result<string, string> = http_exchange(net, &"POST", &upd, &with_json(&headers), &payload);
+                                    match move post {
+                                        Ok(pp: string) => {
+                                            let done: Result<string, string> = http_ok_body(&pp, &"bunny update record");
+                                            match move done {
+                                                Ok(_) => { return Ok(outcome(&"updated", &old, ip, false)); }
+                                                Err(msg: string) => { return Err(move msg); }
+                                            }
+                                        }
+                                        Err(msg: string) => { return Err(move msg); }
+                                    }
+                                }
+                                Err(msg: string) => { return Err(move msg); }
+                            }
+                        }
+                        Err(msg: string) => { return Err(move msg); }
+                    }
+                }
+                Err(msg: string) => { return Err(move msg); }
+            }
+        }
+        Err(msg: string) => { return Err(move msg); }
+    }
+}
+
+pub fn porkbun_verify(net: &Net, env: &Env, raw: &string, pi: int64) -> Result<string, string> effect(net, env, trap) {
+    let key: Result<string, string> = must_cred(env, raw, pi, &"api_key");
+    let secret: Result<string, string> = must_cred(env, raw, pi, &"secret_api_key");
+    match move key {
+        Ok(k: string) => {
+            match move secret {
+                Ok(s: string) => {
+                    let base: Result<string, string> = service_base(env, raw, pi, &"https://api.porkbun.com/api/json/v3");
+                    match move base {
+                        Ok(root: string) => {
+                            let url: string = str_concat(&root, &"/ping");
+                            let mut body: string = "{\"apikey\":";
+                            body = str_concat(&body, &quote_json(&k));
+                            body = str_concat(&body, &",\"secretapikey\":");
+                            body = str_concat(&body, &quote_json(&s));
+                            body = str_concat(&body, &"}");
+                            let headers: string = "Accept: application/json\nContent-Type: application/json\n";
+                            let got: Result<string, string> = http_exchange(net, &"POST", &url, &headers, &body);
+                            match move got {
+                                Ok(packed: string) => {
+                                    let text: Result<string, string> = http_ok_body(&packed, &"porkbun verify");
+                                    match move text {
+                                        Ok(resp: string) => {
+                                            if eq(&json_string(&resp, &"status"), &"SUCCESS") {
+                                                return Ok("ok");
+                                            }
+                                            let msg: string = str_concat(&"porkbun verify failed: ", &json_string(&resp, &"message"));
+                                            return Err(move msg);
+                                        }
+                                        Err(msg: string) => { return Err(move msg); }
+                                    }
+                                }
+                                Err(msg: string) => { return Err(move msg); }
+                            }
+                        }
+                        Err(msg: string) => { return Err(move msg); }
+                    }
+                }
+                Err(msg: string) => { return Err(move msg); }
+            }
+        }
+        Err(msg: string) => { return Err(move msg); }
+    }
+}
+
+pub fn porkbun_update(net: &Net, env: &Env, raw: &string, pi: int64, ei: int64, typ: &string, ip: &string, dry: bool) -> Result<string, string> effect(net, env, trap) {
+    let key: Result<string, string> = must_cred(env, raw, pi, &"api_key");
+    let secret: Result<string, string> = must_cred(env, raw, pi, &"secret_api_key");
+    match move key {
+        Ok(k: string) => {
+            match move secret {
+                Ok(s: string) => {
+                    let base: Result<string, string> = service_base(env, raw, pi, &"https://api.porkbun.com/api/json/v3");
+                    match move base {
+                        Ok(root: string) => {
+                            let domain: string = entry_field(raw, ei, &"name");
+                            let zone_in: string = entry_field(raw, ei, &"zone");
+                            let sub: string = host_of(&domain, &zone_in);
+                            let zone: string = resolved_zone(&domain, &zone_in);
+                            let ttl: int64 = effective_ttl(raw, ei, 600);
+                            let mut auth: string = "{\"apikey\":";
+                            auth = str_concat(&auth, &quote_json(&k));
+                            auth = str_concat(&auth, &",\"secretapikey\":");
+                            auth = str_concat(&auth, &quote_json(&s));
+                            let mut retrieve: string = str_concat(&root, &"/dns/retrieveByNameType/");
+                            retrieve = str_concat(&retrieve, &url_encode(&zone));
+                            retrieve = str_concat(&retrieve, &"/");
+                            retrieve = str_concat(&retrieve, &url_encode(typ));
+                            let mut edit: string = str_concat(&root, &"/dns/editByNameType/");
+                            edit = str_concat(&edit, &url_encode(&zone));
+                            edit = str_concat(&edit, &"/");
+                            edit = str_concat(&edit, &url_encode(typ));
+                            if !eq(&sub, &"@") {
+                                retrieve = str_concat(&retrieve, &"/");
+                                retrieve = str_concat(&retrieve, &url_encode(&sub));
+                                edit = str_concat(&edit, &"/");
+                                edit = str_concat(&edit, &url_encode(&sub));
+                            }
+                            let headers: string = "Accept: application/json\nContent-Type: application/json\n";
+                            let body: string = str_concat(&auth, &"}");
+                            let got: Result<string, string> = http_exchange(net, &"POST", &retrieve, &headers, &body);
+                            match move got {
+                                Ok(packed: string) => {
+                                    let text: Result<string, string> = http_ok_body(&packed, &"porkbun retrieve");
+                                    match move text {
+                                        Ok(resp: string) => {
+                                            if !eq(&json_string(&resp, &"status"), &"SUCCESS") {
+                                                let msg: string = str_concat(&"porkbun retrieve: ", &json_string(&resp, &"message"));
+                                                return Err(move msg);
+                                            }
+                                            let n: int64 = json_count(&resp, &"records");
+                                            if n == 0 {
+                                                if dry { return Ok(outcome(&"created", &"", ip, true)); }
+                                                let mut create: string = str_concat(&auth, &",\"type\":");
+                                                create = str_concat(&create, &quote_json(typ));
+                                                create = str_concat(&create, &",\"content\":");
+                                                create = str_concat(&create, &quote_json(ip));
+                                                create = str_concat(&create, &",\"ttl\":\"");
+                                                create = str_concat(&create, &int_to_string(ttl));
+                                                create = str_concat(&create, &"\"");
+                                                if !eq(&sub, &"@") {
+                                                    create = str_concat(&create, &",\"name\":");
+                                                    create = str_concat(&create, &quote_json(&sub));
+                                                }
+                                                create = str_concat(&create, &"}");
+                                                let mut curl: string = str_concat(&root, &"/dns/create/");
+                                                curl = str_concat(&curl, &url_encode(&zone));
+                                                let post: Result<string, string> = http_exchange(net, &"POST", &curl, &headers, &create);
+                                                match move post {
+                                                    Ok(pp: string) => {
+                                                        let done: Result<string, string> = http_ok_body(&pp, &"porkbun create");
+                                                        match move done {
+                                                            Ok(created: string) => {
+                                                                if !eq(&json_string(&created, &"status"), &"SUCCESS") {
+                                                                    let msg: string = str_concat(&"porkbun create: ", &json_string(&created, &"message"));
+                                                                    return Err(move msg);
+                                                                }
+                                                                return Ok(outcome(&"created", &"", ip, false));
+                                                            }
+                                                            Err(msg: string) => { return Err(move msg); }
+                                                        }
+                                                    }
+                                                    Err(msg: string) => { return Err(move msg); }
+                                                }
+                                            }
+                                            let old: string = json_string(&resp, &"records.0.content");
+                                            if eq(&old, ip) { return Ok(outcome(&"skipped", &old, ip, dry)); }
+                                            if dry { return Ok(outcome(&"updated", &old, ip, true)); }
+                                            let mut edit_body: string = str_concat(&auth, &",\"content\":");
+                                            edit_body = str_concat(&edit_body, &quote_json(ip));
+                                            edit_body = str_concat(&edit_body, &",\"ttl\":\"");
+                                            edit_body = str_concat(&edit_body, &int_to_string(ttl));
+                                            edit_body = str_concat(&edit_body, &"\"}");
+                                            let post: Result<string, string> = http_exchange(net, &"POST", &edit, &headers, &edit_body);
+                                            match move post {
+                                                Ok(pp: string) => {
+                                                    let done: Result<string, string> = http_ok_body(&pp, &"porkbun edit");
+                                                    match move done {
+                                                        Ok(edited: string) => {
+                                                            if !eq(&json_string(&edited, &"status"), &"SUCCESS") {
+                                                                let msg: string = str_concat(&"porkbun edit: ", &json_string(&edited, &"message"));
+                                                                return Err(move msg);
+                                                            }
+                                                            return Ok(outcome(&"updated", &old, ip, false));
+                                                        }
+                                                        Err(msg: string) => { return Err(move msg); }
+                                                    }
+                                                }
+                                                Err(msg: string) => { return Err(move msg); }
+                                            }
+                                        }
+                                        Err(msg: string) => { return Err(move msg); }
+                                    }
+                                }
+                                Err(msg: string) => { return Err(move msg); }
+                            }
+                        }
+                        Err(msg: string) => { return Err(move msg); }
+                    }
+                }
+                Err(msg: string) => { return Err(move msg); }
+            }
+        }
+        Err(msg: string) => { return Err(move msg); }
+    }
+}
+
+pub fn hetzner_verify(net: &Net, env: &Env, raw: &string, pi: int64) -> Result<string, string> effect(net, env, trap) {
+    let token: Result<string, string> = must_cred(env, raw, pi, &"api_token");
+    match move token {
+        Ok(tok: string) => {
+            let base: Result<string, string> = service_base(env, raw, pi, &"https://api.hetzner.cloud/v1");
+            match move base {
+                Ok(root: string) => {
+                    let url: string = str_concat(&root, &"/zones?per_page=1");
+                    let got: Result<string, string> = http_exchange(net, &"GET", &url, &str_concat(&hdr(&"Authorization", &str_concat(&"Bearer ", &tok)), &"Accept: application/json\n"), &"");
+                    match move got {
+                        Ok(packed: string) => {
+                            let body: Result<string, string> = http_ok_body(&packed, &"hetzner verify");
+                            match move body {
+                                Ok(_) => { return Ok("ok"); }
+                                Err(msg: string) => { return Err(move msg); }
+                            }
+                        }
+                        Err(msg: string) => { return Err(move msg); }
+                    }
+                }
+                Err(msg: string) => { return Err(move msg); }
+            }
+        }
+        Err(msg: string) => { return Err(move msg); }
+    }
+}
+
+pub fn hetzner_update(net: &Net, env: &Env, raw: &string, pi: int64, ei: int64, typ: &string, ip: &string, dry: bool) -> Result<string, string> effect(net, env, trap) {
+    let token: Result<string, string> = must_cred(env, raw, pi, &"api_token");
+    match move token {
+        Ok(tok: string) => {
+            let base: Result<string, string> = service_base(env, raw, pi, &"https://api.hetzner.cloud/v1");
+            match move base {
+                Ok(root: string) => {
+                    let domain: string = entry_field(raw, ei, &"name");
+                    let zone_in: string = entry_field(raw, ei, &"zone");
+                    let sub: string = host_of(&domain, &zone_in);
+                    let zone: string = resolved_zone(&domain, &zone_in);
+                    let raw_ttl: int64 = entry_ttl_raw(raw, ei);
+                    let ttl: int64 = effective_ttl(raw, ei, 300);
+                    let headers: string = str_concat(&hdr(&"Authorization", &str_concat(&"Bearer ", &tok)), &"Accept: application/json\n");
+                    let mut zone_id: string = str_trim(&option_field(raw, ei, &"zone_id"));
+                    if eq(&zone_id, &"") {
+                        let mut zurl: string = str_concat(&root, &"/zones?name=");
+                        zurl = str_concat(&zurl, &url_encode(&zone));
+                        let got: Result<string, string> = http_exchange(net, &"GET", &zurl, &headers, &"");
+                        match move got {
+                            Ok(packed: string) => {
+                                let body: Result<string, string> = http_ok_body(&packed, &"hetzner lookup zone");
+                                match move body {
+                                    Ok(text: string) => {
+                                        let n: int64 = json_count(&text, &"zones");
+                                        let mut i: int64 = 0;
+                                        while i < n {
+                                            let path: string = index_path(&"zones", i);
+                                            let name: string = json_string(&text, &str_concat(&path, &".name"));
+                                            if eqi(&name, &zone) {
+                                                zone_id = json_string(&text, &str_concat(&path, &".id"));
+                                                i = n;
+                                            }
+                                            if i < n { i = i + 1; }
+                                        }
+                                        if eq(&zone_id, &"") {
+                                            let msg: string = str_concat(&"hetzner zone not found ", &zone);
+                                            return Err(move msg);
+                                        }
+                                    }
+                                    Err(msg: string) => { return Err(move msg); }
+                                }
+                            }
+                            Err(msg: string) => { return Err(move msg); }
+                        }
+                    }
+                    let mut rr: string = str_concat(&root, &"/zones/");
+                    rr = str_concat(&rr, &url_encode(&zone_id));
+                    rr = str_concat(&rr, &"/rrsets/");
+                    rr = str_concat(&rr, &url_encode(&sub));
+                    rr = str_concat(&rr, &"/");
+                    rr = str_concat(&rr, &url_encode(typ));
+                    let got: Result<string, string> = http_exchange(net, &"GET", &rr, &headers, &"");
+                    match move got {
+                        Ok(packed: string) => {
+                            let status: int64 = packed_status(&packed);
+                            let text: string = packed_body(&packed);
+                            if status != 404 {
+                                if status < 200 { return Err("hetzner get rrset"); }
+                                if status >= 300 { return Err("hetzner get rrset"); }
+                            }
+                            if status == 404 {
+                                if dry { return Ok(outcome(&"created", &"", ip, true)); }
+                                let mut create: string = str_concat(&root, &"/zones/");
+                                create = str_concat(&create, &url_encode(&zone_id));
+                                create = str_concat(&create, &"/rrsets");
+                                let ttl_s: string = int_to_string(ttl);
+                                let mut payload: string = "{\"name\":";
+                                payload = str_concat(&payload, &quote_json(&sub));
+                                payload = str_concat(&payload, &",\"type\":");
+                                payload = str_concat(&payload, &quote_json(typ));
+                                payload = str_concat(&payload, &",\"ttl\":");
+                                payload = str_concat(&payload, &ttl_s);
+                                payload = str_concat(&payload, &",\"records\":[{\"value\":");
+                                payload = str_concat(&payload, &quote_json(ip));
+                                payload = str_concat(&payload, &"}]}");
+                                let post: Result<string, string> = http_exchange(net, &"POST", &create, &with_json(&headers), &payload);
+                                match move post {
+                                    Ok(pp: string) => {
+                                        let done: Result<string, string> = http_ok_body(&pp, &"hetzner create rrset");
+                                        match move done {
+                                            Ok(_) => { return Ok(outcome(&"created", &"", ip, false)); }
+                                            Err(msg: string) => { return Err(move msg); }
+                                        }
+                                    }
+                                    Err(msg: string) => { return Err(move msg); }
+                                }
+                            }
+                            let old: string = json_string(&text, &"rrset.records.0.value");
+                            let old_ttl: string = json_string(&text, &"rrset.ttl");
+                            if eq(&old, ip) {
+                                if ttl_same(raw_ttl, &old_ttl, ttl) {
+                                    return Ok(outcome(&"skipped", &old, ip, dry));
+                                }
+                            }
+                            if dry { return Ok(outcome(&"updated", &old, ip, true)); }
+                            let set_url: string = str_concat(&rr, &"/actions/set_records");
+                            let mut payload: string = "{\"records\":[{\"value\":";
+                            payload = str_concat(&payload, &quote_json(ip));
+                            payload = str_concat(&payload, &"}]}");
+                            let post: Result<string, string> = http_exchange(net, &"POST", &set_url, &with_json(&headers), &payload);
+                            match move post {
+                                Ok(pp: string) => {
+                                    let done: Result<string, string> = http_ok_body(&pp, &"hetzner set_records");
+                                    match move done {
+                                        Ok(_) => {
+                                            if raw_ttl > 0 {
+                                                if !ttl_same(raw_ttl, &old_ttl, ttl) {
+                                                    let ttl_url: string = str_concat(&rr, &"/actions/change_ttl");
+                                                    let ttl_body: string = str_concat(&"{\"ttl\":", &str_concat(&int_to_string(ttl), &"}"));
+                                                    let ch: Result<string, string> = http_exchange(net, &"POST", &ttl_url, &with_json(&headers), &ttl_body);
+                                                    match move ch {
+                                                        Ok(cp: string) => {
+                                                            let cd: Result<string, string> = http_ok_body(&cp, &"hetzner change_ttl");
+                                                            match move cd {
+                                                                Ok(_) => { return Ok(outcome(&"updated", &old, ip, false)); }
+                                                                Err(msg: string) => { return Err(move msg); }
+                                                            }
+                                                        }
+                                                        Err(msg: string) => { return Err(move msg); }
+                                                    }
+                                                }
+                                            }
+                                            return Ok(outcome(&"updated", &old, ip, false));
+                                        }
+                                        Err(msg: string) => { return Err(move msg); }
+                                    }
+                                }
+                                Err(msg: string) => { return Err(move msg); }
+                            }
+                        }
+                        Err(msg: string) => { return Err(move msg); }
+                    }
+                }
+                Err(msg: string) => { return Err(move msg); }
+            }
+        }
+        Err(msg: string) => { return Err(move msg); }
+    }
+}

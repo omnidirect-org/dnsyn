@@ -1,0 +1,175 @@
+pub fn eq(a: &string, b: &string) -> bool effect() {
+    let left: string = str_concat(a, &"");
+    let right: string = str_concat(b, &"");
+    return left == right;
+}
+
+pub fn has_prefix(s: &string, pre: &string) -> bool effect() {
+    let at: Option<int64> = str_find(s, pre);
+    match move at {
+        Some(i: int64) => {
+            return i == 0;
+        }
+        None => {
+            return false;
+        }
+    }
+}
+
+pub fn has_suffix(s: &string, suf: &string) -> bool effect(trap) {
+    let n: int64 = len(s);
+    let m: int64 = len(suf);
+    if m > n {
+        return false;
+    }
+    let cut: int64 = n - m;
+    let tail: string = str_slice(s, cut, n);
+    return eq(&tail, suf);
+}
+
+pub fn strip_prefix(s: &string, pre: &string) -> string effect(trap) {
+    if has_prefix(s, pre) {
+        let n: int64 = len(s);
+        let m: int64 = len(pre);
+        return str_slice(s, m, n);
+    }
+    return str_concat(s, &"");
+}
+
+pub fn strip_suffix(s: &string, suf: &string) -> string effect(trap) {
+    if has_suffix(s, suf) {
+        let n: int64 = len(s);
+        let m: int64 = len(suf);
+        let cut: int64 = n - m;
+        return str_slice(s, 0, cut);
+    }
+    return str_concat(s, &"");
+}
+
+pub fn normalize_name(s: &string) -> string effect(trap) {
+    let trimmed: string = str_trim(s);
+    if has_suffix(&trimmed, &".") {
+        let bare: string = strip_suffix(&trimmed, &".");
+        return str_lower(&bare);
+    }
+    return str_lower(&trimmed);
+}
+
+pub fn resolved_zone(domain: &string, zone: &string) -> string effect(trap) {
+    let d: string = normalize_name(domain);
+    let z: string = normalize_name(zone);
+    if eq(&z, &"") {
+        let parts: List<string> = str_split(&d, &".");
+        let n: int64 = list_len(&parts);
+        if n <= 2 {
+            return d;
+        }
+        let last_i: int64 = n - 1;
+        let prev_i: int64 = n - 2;
+        let prev: Option<string> = list_clone_at(&parts, prev_i);
+        let last: Option<string> = list_clone_at(&parts, last_i);
+        match move prev {
+            Some(a: string) => {
+                match move last {
+                    Some(b: string) => {
+                        let dotted: string = str_concat(&a, &".");
+                        return str_concat(&dotted, &b);
+                    }
+                    None => {
+                        return d;
+                    }
+                }
+            }
+            None => {
+                return d;
+            }
+        }
+    }
+    return z;
+}
+
+pub fn host_of(domain: &string, zone: &string) -> string effect(trap) {
+    let d: string = normalize_name(domain);
+    let z: string = resolved_zone(domain, zone);
+    if eq(&d, &z) {
+        return "@";
+    }
+    let dot: string = str_concat(&".", &z);
+    if has_suffix(&d, &dot) {
+        return strip_suffix(&d, &dot);
+    }
+    return d;
+}
+
+pub fn duck_sub(domain: &string) -> string effect(trap) {
+    let d: string = normalize_name(domain);
+    if has_suffix(&d, &".duckdns.org") {
+        return strip_suffix(&d, &".duckdns.org");
+    }
+    return d;
+}
+
+pub fn expand_raw(tpl: &string, domain: &string, zone: &string, sub: &string, typ: &string, ip: &string) -> string effect() {
+    let a: string = str_replace(tpl, &"{domain}", domain);
+    let b: string = str_replace(&a, &"{zone}", zone);
+    let c: string = str_replace(&b, &"{sub}", sub);
+    let d: string = str_replace(&c, &"{type}", typ);
+    return str_replace(&d, &"{ip}", ip);
+}
+
+pub fn expand_query(tpl: &string, domain: &string, zone: &string, sub: &string, typ: &string, ip: &string) -> string effect() {
+    let d: string = url_encode(domain);
+    let z: string = url_encode(zone);
+    let s: string = url_encode(sub);
+    let t: string = url_encode(typ);
+    let p: string = url_encode(ip);
+    return expand_raw(tpl, &d, &z, &s, &t, &p);
+}
+
+pub fn json_string(raw: &string, path: &string) -> string effect() {
+    let got: Option<string> = json_get(raw, path);
+    match move got {
+        Some(s: string) => {
+            return s;
+        }
+        None => {
+            return "";
+        }
+    }
+}
+
+pub fn json_count(raw: &string, path: &string) -> int64 effect() {
+    let got: Option<int64> = json_len(raw, path);
+    match move got {
+        Some(n: int64) => {
+            return n;
+        }
+        None => {
+            return 0;
+        }
+    }
+}
+
+pub fn index_path(base: &string, i: int64) -> string effect() {
+    let n: string = int_to_string(i);
+    let dotted: string = str_concat(base, &".");
+    return str_concat(&dotted, &n);
+}
+
+pub fn http_url_ok(url: &string) -> bool effect(trap) {
+    let u: string = str_trim(url);
+    let mut rest: string = "";
+    if has_prefix(&u, &"https://") {
+        rest = strip_prefix(&u, &"https://");
+    } else {
+        if has_prefix(&u, &"http://") {
+            rest = strip_prefix(&u, &"http://");
+        } else {
+            return false;
+        }
+    }
+    if eq(&rest, &"") {
+        return false;
+    }
+    return true;
+}

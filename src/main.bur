@@ -1,0 +1,554 @@
+use "text.bur";
+use "config.bur";
+use "catalog.bur";
+use "run.bur";
+use "ui.bur";
+
+// 作者标记，无功能作用，请勿删除。 / Author's mark; no behavior. Do not remove.
+fn author_mark() -> string effect() {
+    return "OFMeteoriteH ☄";
+}
+
+fn write_line(io: &mut Stdio, text: &string) -> unit effect(stdio) {
+    let line: string = str_concat(text, &"\n");
+    stdio_write(io, &line);
+}
+
+fn write_err(io: &mut Stdio, text: &string) -> unit effect(stdio) {
+    let line: string = str_concat(text, &"\n");
+    stdio_error(io, &line);
+}
+
+fn q(s: &string) -> string effect() {
+    let escaped: string = json_escape(s);
+    let open: string = str_concat(&"\"", &escaped);
+    return str_concat(&open, &"\"");
+}
+
+fn help_cmd(io: &mut Stdio) -> int64 effect(stdio) {
+    write_line(io, &"ddns dev — Multi-provider DDNS client & interactive TUI");
+    write_line(io, &"");
+    write_line(io, &"Usage:");
+    write_line(io, &"  ddns                         Open TUI (TTY) or run sync (non-TTY)");
+    write_line(io, &"  ddns ui [flags]              Open interactive TUI (alias: setup)");
+    write_line(io, &"  ddns run [flags]             Run a single sync cycle");
+    write_line(io, &"  ddns daemon [flags]          Run continuously on an interval");
+    write_line(io, &"  ddns providers [--json]      List all built-in DNS/DDNS providers");
+    write_line(io, &"  ddns check [-c config.json]  Validate config and verify accounts");
+    write_line(io, &"  ddns version                 Print version");
+    write_line(io, &"");
+    write_line(io, &"Flags:");
+    write_line(io, &"  -c, --config string          Config file path (default \"config.json\")");
+    write_line(io, &"  --lang string                UI language override (en, zh-CN, zh-TW, ja, ko, de, fr, it, es, pt-BR, pl, ru)");
+    write_line(io, &"  --dry-run                    Simulate without calling write APIs");
+    write_line(io, &"  --json                       Output structured JSON report (run)");
+    write_line(io, &"  --interval duration          Sync interval for daemon (default from config)");
+    return 0;
+}
+
+fn allows(mode: int64, kind: int64) -> bool effect() {
+    if mode == 0 {
+        if kind == 1 {
+            return true;
+        }
+        if kind == 2 {
+            return true;
+        }
+        if kind == 3 {
+            return true;
+        }
+        if kind == 4 {
+            return true;
+        }
+        if kind == 6 {
+            return true;
+        }
+    }
+    if mode == 1 {
+        if kind == 1 {
+            return true;
+        }
+        if kind == 2 {
+            return true;
+        }
+    }
+    if mode == 2 {
+        if kind == 1 {
+            return true;
+        }
+        if kind == 3 {
+            return true;
+        }
+        if kind == 4 {
+            return true;
+        }
+    }
+    if mode == 3 {
+        if kind == 1 {
+            return true;
+        }
+        if kind == 3 {
+            return true;
+        }
+        if kind == 5 {
+            return true;
+        }
+    }
+    if mode == 4 {
+        if kind == 4 {
+            return true;
+        }
+    }
+    if mode == 5 {
+        if kind == 1 {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn flags_of(args: &Args, start: int64, mode: int64) -> string effect(args, trap) {
+    let n: int64 = args_len(args);
+    let mut path: string = "config.json";
+    let mut dry: string = "0";
+    let mut js: string = "0";
+    let mut interval: string = "";
+    let mut lang: string = "";
+    let mut version: string = "0";
+    let mut err: string = "";
+    let mut i: int64 = start;
+    while i < n {
+        if eq(&err, &"") {
+            let arg: Option<string> = args_get(args, i);
+            match move arg {
+                Some(tok: string) => {
+                    if eq(&tok, &"-c") {
+                        if allows(mode, 1) {
+                            i = i + 1;
+                            let nxt: Option<string> = args_get(args, i);
+                            match move nxt {
+                                Some(p: string) => { path = move p; }
+                                None => { err = "missing config path"; }
+                            }
+                        } else {
+                            err = "unknown flag";
+                        }
+                    } else {
+                        if eq(&tok, &"--config") {
+                            if allows(mode, 1) {
+                                i = i + 1;
+                                let nxt2: Option<string> = args_get(args, i);
+                                match move nxt2 {
+                                    Some(p2: string) => { path = move p2; }
+                                    None => { err = "missing config path"; }
+                                }
+                            } else {
+                                err = "unknown flag";
+                            }
+                        } else {
+                            if has_prefix(&tok, &"--config=") {
+                                if allows(mode, 1) {
+                                    path = strip_prefix(&tok, &"--config=");
+                                } else {
+                                    err = "unknown flag";
+                                }
+                            } else {
+                                if eq(&tok, &"--lang") {
+                                    if allows(mode, 2) {
+                                        i = i + 1;
+                                        let nxt3: Option<string> = args_get(args, i);
+                                        match move nxt3 {
+                                            Some(p3: string) => { lang = move p3; }
+                                            None => { err = "missing flag value"; }
+                                        }
+                                    } else {
+                                        err = "unknown flag";
+                                    }
+                                } else {
+                                    if has_prefix(&tok, &"--lang=") {
+                                        if allows(mode, 2) {
+                                            lang = strip_prefix(&tok, &"--lang=");
+                                        } else {
+                                            err = "unknown flag";
+                                        }
+                                    } else {
+                                        if eq(&tok, &"--dry-run") {
+                                            if allows(mode, 3) {
+                                                dry = "1";
+                                            } else {
+                                                err = "unknown flag";
+                                            }
+                                        } else {
+                                            if eq(&tok, &"--json") {
+                                                if allows(mode, 4) {
+                                                    js = "1";
+                                                } else {
+                                                    err = "unknown flag";
+                                                }
+                                            } else {
+                                                if eq(&tok, &"--interval") {
+                                                    if allows(mode, 5) {
+                                                        i = i + 1;
+                                                        let nxt4: Option<string> = args_get(args, i);
+                                                        match move nxt4 {
+                                                            Some(p4: string) => { interval = move p4; }
+                                                            None => { err = "missing flag value"; }
+                                                        }
+                                                    } else {
+                                                        err = "unknown flag";
+                                                    }
+                                                } else {
+                                                    if has_prefix(&tok, &"--interval=") {
+                                                        if allows(mode, 5) {
+                                                            interval = strip_prefix(&tok, &"--interval=");
+                                                        } else {
+                                                            err = "unknown flag";
+                                                        }
+                                                    } else {
+                                                        if eq(&tok, &"-v") {
+                                                            if allows(mode, 6) {
+                                                                version = "1";
+                                                            } else {
+                                                                err = "unknown flag";
+                                                            }
+                                                        } else {
+                                                            if eq(&tok, &"--version") {
+                                                                if allows(mode, 6) {
+                                                                    version = "1";
+                                                                } else {
+                                                                    err = "unknown flag";
+                                                                }
+                                                            } else {
+                                                                err = "unknown flag";
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        i = i + 1;
+    }
+    let mut out: string = "{\"path\":";
+    out = str_concat(&out, &q(&path));
+    out = str_concat(&out, &",\"dry\":");
+    out = str_concat(&out, &q(&dry));
+    out = str_concat(&out, &",\"json\":");
+    out = str_concat(&out, &q(&js));
+    out = str_concat(&out, &",\"interval\":");
+    out = str_concat(&out, &q(&interval));
+    out = str_concat(&out, &",\"lang\":");
+    out = str_concat(&out, &q(&lang));
+    out = str_concat(&out, &",\"version\":");
+    out = str_concat(&out, &q(&version));
+    out = str_concat(&out, &",\"err\":");
+    out = str_concat(&out, &q(&err));
+    out = str_concat(&out, &"}");
+    return out;
+}
+
+fn flag_err(io: &mut Stdio, spec: &string) -> int64 effect(stdio) {
+    let err: string = json_string(spec, &"err");
+    if !eq(&err, &"") {
+        write_err(io, &err);
+        return 2;
+    }
+    return 0;
+}
+
+fn providers_cmd(args: &Args, io: &mut Stdio) -> int64 effect(args, stdio, trap) {
+    let spec: string = flags_of(args, 1, 4);
+    let bad: int64 = flag_err(io, &spec);
+    if bad != 0 {
+        return bad;
+    }
+    let as_json: bool = eq(&json_string(&spec, &"json"), &"1");
+    let n: int64 = catalog_len();
+    if as_json {
+        let mut out: string = "[";
+        let mut i: int64 = 0;
+        while i < n {
+            if i > 0 {
+                out = str_concat(&out, &",");
+            }
+            let id: string = provider_id(i);
+            let name: string = provider_name(i);
+            let cat: string = provider_category(i);
+            let desc: string = provider_desc(i);
+            out = str_concat(&out, &"{\"id\":");
+            out = str_concat(&out, &q(&id));
+            out = str_concat(&out, &",\"name\":");
+            out = str_concat(&out, &q(&name));
+            out = str_concat(&out, &",\"category\":");
+            out = str_concat(&out, &q(&cat));
+            out = str_concat(&out, &",\"description\":");
+            out = str_concat(&out, &q(&desc));
+            out = str_concat(&out, &"}");
+            i = i + 1;
+        }
+        out = str_concat(&out, &"]");
+        write_line(io, &out);
+        return 0;
+    }
+    let mut i2: int64 = 0;
+    while i2 < n {
+        let id2: string = provider_id(i2);
+        let name2: string = provider_name(i2);
+        let cat2: string = provider_category(i2);
+        let desc2: string = provider_desc(i2);
+        let mut line: string = str_concat(&id2, &"  ");
+        line = str_concat(&line, &name2);
+        line = str_concat(&line, &"  [");
+        line = str_concat(&line, &cat2);
+        line = str_concat(&line, &"]  ");
+        line = str_concat(&line, &desc2);
+        write_line(io, &line);
+        i2 = i2 + 1;
+    }
+    return 0;
+}
+
+fn open_ui(env: &Env, io: &mut Stdio, fs: &mut FS, clock: &Clock, net: &Net, path: &string, lang: &string) -> int64 effect(env, stdio, fs, clock, net, trap) {
+    let loaded: Result<string, string> = fs_read(fs, path);
+    match move loaded {
+        Ok(text: string) => {
+            let migrated: bool = was_v1(&text);
+            let prepared: Result<string, string> = prepare_config(&text);
+            match move prepared {
+                Ok(cfg: string) => {
+                    return run_tui(env, io, fs, clock, net, path, &cfg, lang, migrated);
+                }
+                Err(msg: string) => {
+                    let line: string = str_concat(&"load config failed: ", &msg);
+                    write_err(io, &line);
+                    return 1;
+                }
+            }
+        }
+        Err(msg: string) => {
+            if str_contains(&msg, &"os error 2") {
+                let empty: string = empty_config();
+                return run_tui(env, io, fs, clock, net, path, &empty, lang, false);
+            }
+            let line2: string = str_concat(&"load config failed: ", &msg);
+            write_err(io, &line2);
+            return 1;
+        }
+    }
+}
+
+fn run_once(env: &Env, io: &mut Stdio, fs: &FS, clock: &Clock, net: &Net, path: &string, dry: bool, as_json: bool) -> int64 effect(env, stdio, fs, clock, net, trap) {
+    let loaded: Result<string, string> = load_config(fs, env, path);
+    match move loaded {
+        Ok(raw: string) => {
+            return run_sync(io, env, net, clock, &raw, dry, as_json, &"");
+        }
+        Err(msg: string) => {
+            write_err(io, &msg);
+            let hint: string = str_concat(&"Run 'ddns ui -c ", path);
+            let hint2: string = str_concat(&hint, &"' to configure.");
+            write_err(io, &hint2);
+            return 1;
+        }
+    }
+}
+
+fn check_cmd(args: &Args, env: &Env, io: &mut Stdio, fs: &FS, clock: &Clock, net: &Net) -> int64 effect(args, env, stdio, fs, clock, net, trap) {
+    let spec: string = flags_of(args, 1, 5);
+    let bad: int64 = flag_err(io, &spec);
+    if bad != 0 {
+        return bad;
+    }
+    let path: string = json_string(&spec, &"path");
+    let loaded: Result<string, string> = load_config(fs, env, &path);
+    match move loaded {
+        Ok(raw: string) => {
+            return verify_accounts(io, env, net, clock, &raw);
+        }
+        Err(msg: string) => {
+            write_err(io, &msg);
+            return 1;
+        }
+    }
+}
+
+fn run_cmd(args: &Args, env: &Env, io: &mut Stdio, fs: &FS, clock: &Clock, net: &Net) -> int64 effect(args, env, stdio, fs, clock, net, trap) {
+    let spec: string = flags_of(args, 1, 2);
+    let bad: int64 = flag_err(io, &spec);
+    if bad != 0 {
+        return bad;
+    }
+    let path: string = json_string(&spec, &"path");
+    let dry: bool = eq(&json_string(&spec, &"dry"), &"1");
+    let as_json: bool = eq(&json_string(&spec, &"json"), &"1");
+    return run_once(env, io, fs, clock, net, &path, dry, as_json);
+}
+
+fn daemon_cmd(args: &Args, env: &Env, io: &mut Stdio, fs: &FS, clock: &Clock, net: &Net) -> int64 effect(args, env, stdio, fs, clock, net, trap) {
+    let spec: string = flags_of(args, 1, 3);
+    let bad: int64 = flag_err(io, &spec);
+    if bad != 0 {
+        return bad;
+    }
+    let path: string = json_string(&spec, &"path");
+    let dry: bool = eq(&json_string(&spec, &"dry"), &"1");
+    let override_iv: string = json_string(&spec, &"interval");
+    let loaded: Result<string, string> = load_config(fs, env, &path);
+    match move loaded {
+        Ok(raw: string) => {
+            let mut every: string = str_concat(&override_iv, &"");
+            if eq(&every, &"") {
+                every = setting_string(&raw, &"interval");
+            }
+            if eq(&every, &"") {
+                every = "5m";
+            }
+            let parsed: Result<int64, string> = parse_duration_ms(&every);
+            match move parsed {
+                Ok(ms: int64) => {
+                    if ms <= 0 {
+                        let mut msg: string = "invalid interval";
+                        if !eq(&override_iv, &"") {
+                            msg = str_concat(&"invalid --interval ", &every);
+                        }
+                        write_err(io, &msg);
+                        return 1;
+                    }
+                    let mut start: string = "ddns dev daemon started (interval=";
+                    start = str_concat(&start, &every);
+                    start = str_concat(&start, &", config=");
+                    start = str_concat(&start, &path);
+                    start = str_concat(&start, &")");
+                    write_line(io, &start);
+                    let _arm: int64 = signal_stopped();
+                    let _once: int64 = run_sync(io, env, net, clock, &raw, dry, false, &"");
+                    while true {
+                        clock_sleep_ms(clock, ms);
+                        let stop: int64 = signal_stopped();
+                        if stop != 0 {
+                            write_line(io, &"daemon stopped");
+                            return 0;
+                        }
+                        let _again: int64 = run_sync(io, env, net, clock, &raw, dry, false, &"");
+                    }
+                    return 0;
+                }
+                Err(_) => {
+                    let mut msg2: string = "invalid interval";
+                    if !eq(&override_iv, &"") {
+                        msg2 = str_concat(&"invalid --interval ", &every);
+                    }
+                    write_err(io, &msg2);
+                    return 1;
+                }
+            }
+        }
+        Err(msg: string) => {
+            write_err(io, &msg);
+            return 1;
+        }
+    }
+}
+
+fn ui_cmd(args: &Args, env: &Env, io: &mut Stdio, fs: &mut FS, clock: &Clock, net: &Net) -> int64 effect(args, env, stdio, fs, clock, net, trap) {
+    let spec: string = flags_of(args, 1, 1);
+    let bad: int64 = flag_err(io, &spec);
+    if bad != 0 {
+        return bad;
+    }
+    let path: string = json_string(&spec, &"path");
+    let lang: string = json_string(&spec, &"lang");
+    return open_ui(env, io, fs, clock, net, &path, &lang);
+}
+
+fn root_cmd(args: &Args, env: &Env, io: &mut Stdio, fs: &mut FS, clock: &Clock, net: &Net) -> int64 effect(args, env, stdio, fs, clock, net, trap) {
+    let spec: string = flags_of(args, 0, 0);
+    let bad: int64 = flag_err(io, &spec);
+    if bad != 0 {
+        return bad;
+    }
+    if eq(&json_string(&spec, &"version"), &"1") {
+        write_line(io, &"ddns dev");
+        return 0;
+    }
+    let path: string = json_string(&spec, &"path");
+    let lang: string = json_string(&spec, &"lang");
+    let dry: bool = eq(&json_string(&spec, &"dry"), &"1");
+    let as_json: bool = eq(&json_string(&spec, &"json"), &"1");
+    let tty: int64 = term_tty(io);
+    if tty == 1 {
+        if !dry {
+            if !as_json {
+                return open_ui(env, io, fs, clock, net, &path, &lang);
+            }
+        }
+    }
+    return run_once(env, io, fs, clock, net, &path, dry, as_json);
+}
+
+fn main(args: &Args, env: &Env, io: &mut Stdio, fs: &mut FS, clock: &Clock, net: &Net) -> int64 effect(args, env, stdio, fs, clock, net, trap) {
+    let n: int64 = args_len(args);
+    if n == 0 {
+        return root_cmd(args, env, io, fs, clock, net);
+    }
+    let first: Option<string> = args_get(args, 0);
+    match move first {
+        Some(cmd: string) => {
+            if eq(&cmd, &"help") {
+                return help_cmd(io);
+            }
+            if eq(&cmd, &"-h") {
+                return help_cmd(io);
+            }
+            if eq(&cmd, &"--help") {
+                return help_cmd(io);
+            }
+            if eq(&cmd, &"version") {
+                write_line(io, &"ddns dev");
+                return 0;
+            }
+            if eq(&cmd, &"-v") {
+                write_line(io, &"ddns dev");
+                return 0;
+            }
+            if eq(&cmd, &"--version") {
+                write_line(io, &"ddns dev");
+                return 0;
+            }
+            if eq(&cmd, &"providers") {
+                return providers_cmd(args, io);
+            }
+            if eq(&cmd, &"daemon") {
+                return daemon_cmd(args, env, io, fs, clock, net);
+            }
+            if eq(&cmd, &"ui") {
+                return ui_cmd(args, env, io, fs, clock, net);
+            }
+            if eq(&cmd, &"setup") {
+                return ui_cmd(args, env, io, fs, clock, net);
+            }
+            if eq(&cmd, &"check") {
+                return check_cmd(args, env, io, fs, clock, net);
+            }
+            if eq(&cmd, &"run") {
+                return run_cmd(args, env, io, fs, clock, net);
+            }
+            if has_prefix(&cmd, &"-") {
+                return root_cmd(args, env, io, fs, clock, net);
+            }
+            write_err(io, &"unknown command");
+            return 2;
+        }
+        None => {
+            return root_cmd(args, env, io, fs, clock, net);
+        }
+    }
+}

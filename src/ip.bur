@@ -1,0 +1,95 @@
+use "text.bur";
+use "http.bur";
+
+pub fn fetch_ip(net: &Net, url: &string) -> Result<string, string> effect(net) {
+    let got: Result<string, string> = http_text_ok(net, &"GET", url, &"User-Agent: ofmh-ddns-client/2.0", &"");
+    match move got {
+        Ok(text: string) => {
+            if eq(&text, &"") {
+                return Err("empty ip response");
+            }
+            return Ok(move text);
+        }
+        Err(msg: string) => {
+            return Err(move msg);
+        }
+    }
+}
+
+fn source_at(v6: bool, i: int64) -> string effect() {
+    if v6 {
+        if i == 0 { return "https://ipv6.icanhazip.com"; }
+        if i == 1 { return "https://api-ipv6.ip.sb/ip"; }
+        if i == 2 { return "https://ipv6.myexternalip.com/raw"; }
+        if i == 3 { return "https://v6.api.ipinfo.io/ip"; }
+        return "https://v6.ident.me";
+    }
+    if i == 0 { return "https://ipv4.icanhazip.com"; }
+    if i == 1 { return "https://checkip.amazonaws.com"; }
+    if i == 2 { return "https://api-ipv4.ip.sb/ip"; }
+    if i == 3 { return "https://v4.api.ipinfo.io/ip"; }
+    if i == 4 { return "https://ipv4.myexternalip.com/raw"; }
+    return "https://v4.ident.me";
+}
+
+pub fn public_ip(net: &Net, v6: bool) -> Result<string, string> effect(net, trap) {
+    let mut i: int64 = 0;
+    let mut last: string = "no IP sources configured";
+    while i < 6 {
+        let url: string = source_at(v6, i);
+        let got: Result<string, string> = fetch_ip(net, &url);
+        match move got {
+            Ok(ip: string) => {
+                return Ok(move ip);
+            }
+            Err(msg: string) => {
+                last = move msg;
+            }
+        }
+        i = i + 1;
+    }
+    let msg: string = str_concat(&"failed to fetch IP address from all sources: ", &last);
+    return Err(move msg);
+}
+
+pub fn resolve_ip(net: &Net, source: &string, v6: bool) -> Result<string, string> effect(net, trap) {
+    let src: string = str_trim(source);
+    if eq(&src, &"") {
+        return public_ip(net, v6);
+    }
+    if eq(&src, &"public") {
+        return public_ip(net, v6);
+    }
+    if eq(&src, &"auto") {
+        return public_ip(net, v6);
+    }
+    if has_prefix(&src, &"static:") {
+        let raw_ip: string = strip_prefix(&src, &"static:");
+        let ip: string = str_trim(&raw_ip);
+        if eq(&ip, &"") {
+            return Err("ip_source static ip is empty");
+        }
+        return Ok(move ip);
+    }
+    if has_prefix(&src, &"url:") {
+        let raw_url: string = strip_prefix(&src, &"url:");
+        let url: string = str_trim(&raw_url);
+        if eq(&url, &"") {
+            return Err("ip_source url is empty");
+        }
+        return fetch_ip(net, &url);
+    }
+    if has_prefix(&src, &"interface:") {
+        let raw_if: string = strip_prefix(&src, &"interface:");
+        let name: string = str_trim(&raw_if);
+        if eq(&name, &"") {
+            return Err("ip_source interface name is empty");
+        }
+        let mut family: int64 = 4;
+        if v6 {
+            family = 6;
+        }
+        return if_addr(net, &name, family);
+    }
+    return Err("unsupported ip_source");
+}

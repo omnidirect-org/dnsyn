@@ -1,0 +1,548 @@
+use "text.bur";
+use "catalog.bur";
+
+pub fn provider_count(raw: &string) -> int64 effect() {
+    return json_count(raw, &"providers");
+}
+
+pub fn entry_count(raw: &string) -> int64 effect() {
+    return json_count(raw, &"entries");
+}
+
+pub fn provider_field(raw: &string, i: int64, key: &string) -> string effect() {
+    let base: string = index_path(&"providers", i);
+    let dotted: string = str_concat(&base, &".");
+    let path: string = str_concat(&dotted, key);
+    return json_string(raw, &path);
+}
+
+pub fn entry_field(raw: &string, i: int64, key: &string) -> string effect() {
+    let base: string = index_path(&"entries", i);
+    let dotted: string = str_concat(&base, &".");
+    let path: string = str_concat(&dotted, key);
+    return json_string(raw, &path);
+}
+
+pub fn cred_field(raw: &string, i: int64, key: &string) -> string effect() {
+    let base: string = index_path(&"providers", i);
+    let prefix: string = str_concat(&base, &".creds.");
+    let path: string = str_concat(&prefix, key);
+    return json_string(raw, &path);
+}
+
+pub fn option_field(raw: &string, i: int64, key: &string) -> string effect() {
+    let base: string = index_path(&"entries", i);
+    let prefix: string = str_concat(&base, &".options.");
+    let path: string = str_concat(&prefix, key);
+    return json_string(raw, &path);
+}
+
+pub fn type_count(raw: &string, i: int64) -> int64 effect() {
+    let base: string = index_path(&"entries", i);
+    let path: string = str_concat(&base, &".types");
+    return json_count(raw, &path);
+}
+
+pub fn type_at(raw: &string, i: int64, t: int64) -> string effect() {
+    let base: string = index_path(&"entries", i);
+    let types: string = str_concat(&base, &".types");
+    let path: string = index_path(&types, t);
+    return json_string(raw, &path);
+}
+
+pub fn entry_enabled(raw: &string, i: int64) -> bool effect() {
+    let base: string = index_path(&"entries", i);
+    let path: string = str_concat(&base, &".enabled");
+    let got: Option<string> = json_get(raw, &path);
+    match move got {
+        Some(v: string) => {
+            let low: string = str_lower(&v);
+            if eq(&low, &"false") {
+                return false;
+            }
+            return true;
+        }
+        None => {
+            return true;
+        }
+    }
+}
+
+pub fn provider_index(raw: &string, id: &string) -> int64 effect(trap) {
+    let n: int64 = provider_count(raw);
+    let mut i: int64 = 0;
+    while i < n {
+        let pid: string = provider_field(raw, i, &"id");
+        if eq(&pid, id) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return 0 - 1;
+}
+
+pub fn resolve_secret(env: &Env, raw: &string) -> Result<string, string> effect(env, trap) {
+    if has_prefix(raw, &"env:") {
+        let name0: string = strip_prefix(raw, &"env:");
+        let name: string = str_trim(&name0);
+        if eq(&name, &"") {
+            return Err("empty environment variable name");
+        }
+        let got: Option<string> = env_get(env, &name);
+        match move got {
+            Some(v: string) => {
+                if eq(&v, &"") {
+                    return Err("environment variable is not set");
+                }
+                return Ok(move v);
+            }
+            None => {
+                return Err("environment variable is not set");
+            }
+        }
+    }
+    let owned: string = str_concat(raw, &"");
+    return Ok(move owned);
+}
+
+pub fn ip_source_error(source: &string) -> string effect(trap) {
+    let src: string = str_trim(source);
+    if eq(&src, &"") {
+        return "";
+    }
+    if eq(&src, &"public") {
+        return "";
+    }
+    if eq(&src, &"auto") {
+        return "";
+    }
+    if has_prefix(&src, &"static:") {
+        let raw_ip: string = strip_prefix(&src, &"static:");
+        let ip: string = str_trim(&raw_ip);
+        if eq(&ip, &"") {
+            return "ip_source static ip is empty";
+        }
+        return "";
+    }
+    if has_prefix(&src, &"url:") {
+        let raw_url: string = strip_prefix(&src, &"url:");
+        let url: string = str_trim(&raw_url);
+        if eq(&url, &"") {
+            return "ip_source url is empty";
+        }
+        return "";
+    }
+    if has_prefix(&src, &"interface:") {
+        let raw_if: string = strip_prefix(&src, &"interface:");
+        let name: string = str_trim(&raw_if);
+        if eq(&name, &"") {
+            return "ip_source interface name is empty";
+        }
+        return "";
+    }
+    return "unsupported ip_source";
+}
+
+pub fn empty_config() -> string effect() {
+    return "{\"version\":2,\"settings\":{\"interval\":\"5m\",\"timeout\":\"15s\",\"concurrency\":4},\"providers\":[],\"entries\":[]}";
+}
+
+pub fn validate_provider(env: &Env, raw: &string, i: int64) -> Result<string, string> effect(env, trap) {
+    let kind: string = provider_field(raw, i, &"provider");
+    if !provider_known(&kind) {
+        return Err("unknown provider");
+    }
+    let mut slot: int64 = 0;
+    while slot < 6 {
+        let key: string = cred_need(&kind, slot);
+        if eq(&key, &"") {
+            slot = 6;
+        } else {
+            let raw_value: string = cred_field(raw, i, &key);
+            let resolved: Result<string, string> = resolve_secret(env, &raw_value);
+            match move resolved {
+                Ok(v: string) => {
+                    if eq(&v, &"") {
+                        let msg: string = str_concat(&"missing required credential ", &key);
+                        return Err(move msg);
+                    }
+                    if eq(&kind, &"webhook") {
+                        if eq(&key, &"url") {
+                            let sample: string = expand_query(&v, &"example.com", &"example.com", &"@", &"A", &"203.0.113.1");
+                            if !http_url_ok(&sample) {
+                                return Err("webhook url must start with http:// or https://");
+                            }
+                        }
+                    }
+                    if eq(&key, &"endpoint") {
+                        if !http_url_ok(&v) {
+                            return Err("endpoint must start with http:// or https://");
+                        }
+                    }
+                    if eq(&key, &"api_url") {
+                        if !http_url_ok(&v) {
+                            return Err("api_url must start with http:// or https://");
+                        }
+                    }
+                }
+                Err(msg: string) => {
+                    return Err(move msg);
+                }
+            }
+            slot = slot + 1;
+        }
+    }
+    let endpoint: string = cred_field(raw, i, &"endpoint");
+    if !eq(&endpoint, &"") {
+        let endpoint_res: Result<string, string> = resolve_secret(env, &endpoint);
+        match move endpoint_res {
+            Ok(ep: string) => {
+                if !eq(&ep, &"") {
+                    if !http_url_ok(&ep) {
+                        return Err("endpoint must start with http:// or https://");
+                    }
+                }
+            }
+            Err(msg2: string) => {
+                return Err(move msg2);
+            }
+        }
+    }
+    return Ok("ok");
+}
+
+fn duration_ok(raw: &string, key: &string) -> string effect(trap) {
+    let path: string = str_concat(&"settings.", key);
+    let value: string = json_string(raw, &path);
+    if eq(&value, &"") {
+        return "";
+    }
+    let parsed: Result<int64, string> = parse_duration_ms(&value);
+    match move parsed {
+        Ok(ms: int64) => {
+            if ms <= 0 {
+                let msg: string = str_concat(&"invalid settings.", key);
+                return msg;
+            }
+            return "";
+        }
+        Err(_) => {
+            let msg2: string = str_concat(&"invalid settings.", key);
+            return msg2;
+        }
+    }
+}
+
+pub fn check_config(env: &Env, raw: &string) -> Result<string, string> effect(env, trap) {
+    let root: Option<int64> = json_len(raw, &"");
+    match move root {
+        Some(_) => {}
+        None => {
+            return Err("parse config json");
+        }
+    }
+    let version: string = json_string(raw, &"version");
+    if !eq(&version, &"2") {
+        return Err("config version must be 2");
+    }
+    let bad_interval: string = duration_ok(raw, &"interval");
+    if !eq(&bad_interval, &"") {
+        return Err(move bad_interval);
+    }
+    let bad_timeout: string = duration_ok(raw, &"timeout");
+    if !eq(&bad_timeout, &"") {
+        return Err(move bad_timeout);
+    }
+    let pc: int64 = provider_count(raw);
+    let mut i: int64 = 0;
+    while i < pc {
+        let id: string = provider_field(raw, i, &"id");
+        if eq(&id, &"") {
+            return Err("provider id is required");
+        }
+        let mut j: int64 = 0;
+        while j < i {
+            let other: string = provider_field(raw, j, &"id");
+            if eq(&id, &other) {
+                return Err("duplicate provider id");
+            }
+            j = j + 1;
+        }
+        let kind_res: Result<string, string> = validate_provider(env, raw, i);
+        match move kind_res {
+            Ok(_) => {}
+            Err(msg: string) => {
+                return Err(move msg);
+            }
+        }
+        let kind_now: string = provider_field(raw, i, &"provider");
+        if eq(&kind_now, &"webhook") {
+            let headers: string = cred_field(raw, i, &"headers");
+            if !eq(&headers, &"") {
+                let hn: Option<int64> = json_len(&headers, &"");
+                match move hn {
+                    Some(_) => {}
+                    None => {
+                        return Err("webhook headers are not a json object");
+                    }
+                }
+            }
+        }
+        i = i + 1;
+    }
+    let ec: int64 = entry_count(raw);
+    let mut e: int64 = 0;
+    while e < ec {
+        let name: string = entry_field(raw, e, &"name");
+        if eq(&name, &"") {
+            return Err("entry name is required");
+        }
+        let pid: string = entry_field(raw, e, &"provider_id");
+        let idx: int64 = provider_index(raw, &pid);
+        if idx < 0 {
+            return Err("unknown provider_id");
+        }
+        let tc: int64 = type_count(raw, e);
+        if tc <= 0 {
+            return Err("entry types are required");
+        }
+        let mut t: int64 = 0;
+        while t < tc {
+            let typ: string = type_at(raw, e, t);
+            if !eq(&typ, &"A") {
+                if !eq(&typ, &"AAAA") {
+                    return Err("unsupported record type");
+                }
+            }
+            t = t + 1;
+        }
+        let ttl_s: string = entry_field(raw, e, &"ttl");
+        if !eq(&ttl_s, &"") {
+            let ttl_n: Option<int64> = string_to_int(&ttl_s);
+            match move ttl_n {
+                Some(n: int64) => {
+                    if n < 0 {
+                        return Err("ttl must be >= 0");
+                    }
+                }
+                None => {
+                    return Err("ttl must be >= 0");
+                }
+            }
+        }
+        let src: string = entry_field(raw, e, &"ip_source");
+        let src_err: string = ip_source_error(&src);
+        if !eq(&src_err, &"") {
+            return Err(move src_err);
+        }
+        e = e + 1;
+    }
+    return Ok("ok");
+}
+
+fn q(s: &string) -> string effect() {
+    let escaped: string = json_escape(s);
+    let open: string = str_concat(&"\"", &escaped);
+    return str_concat(&open, &"\"");
+}
+
+pub fn setting_string(raw: &string, key: &string) -> string effect() {
+    let path: string = str_concat(&"settings.", key);
+    return json_string(raw, &path);
+}
+
+pub fn was_v1(raw: &string) -> bool effect() {
+    let version: string = json_string(raw, &"version");
+    if eq(&version, &"2") {
+        return false;
+    }
+    let keys: int64 = json_count(raw, &"keys");
+    if keys > 0 {
+        return true;
+    }
+    let zones: int64 = json_count(raw, &"zones");
+    if zones > 0 {
+        return true;
+    }
+    return false;
+}
+
+pub fn migrate_v1(raw: &string) -> string effect(trap) {
+    let kn: int64 = json_count(raw, &"keys");
+    let mut providers: string = "[";
+    let mut i: int64 = 0;
+    while i < kn {
+        if i > 0 {
+            providers = str_concat(&providers, &",");
+        }
+        let base: string = index_path(&"keys", i);
+        let name: string = json_string(raw, &str_concat(&base, &".name"));
+        let secret: string = json_string(raw, &str_concat(&base, &".key"));
+        let mut id: string = str_concat(&name, &"");
+        if eq(&id, &"") {
+            let ntxt: string = int_to_string(i + 1);
+            id = str_concat(&"cf-", &ntxt);
+        }
+        let row: string = str_concat(&"{\"id\":", &q(&id));
+        let row2: string = str_concat(&row, &",\"provider\":\"cloudflare\",\"creds\":{\"api_token\":");
+        let row3: string = str_concat(&row2, &q(&secret));
+        let row4: string = str_concat(&row3, &"}}");
+        providers = str_concat(&providers, &row4);
+        i = i + 1;
+    }
+    let en: int64 = json_count(raw, &"entries");
+    let mut seen_extra: string = "";
+    let mut e: int64 = 0;
+    while e < en {
+        let basee: string = index_path(&"entries", e);
+        let secret: string = json_string(raw, &str_concat(&basee, &".key"));
+        let mut found: int64 = 0;
+        let mut k: int64 = 0;
+        while k < kn {
+            let kb: string = index_path(&"keys", k);
+            let kv: string = json_string(raw, &str_concat(&kb, &".key"));
+            if eq(&kv, &secret) {
+                found = 1;
+            }
+            k = k + 1;
+        }
+        if found == 0 {
+            if !eq(&secret, &"") {
+                if !str_contains(&seen_extra, &secret) {
+                    if !eq(&providers, &"[") {
+                        providers = str_concat(&providers, &",");
+                    }
+                    let digest: string = sha256_hex(&secret);
+                    let prefix: string = str_slice(&digest, 0, 8);
+                    let id: string = str_concat(&"cf-", &prefix);
+                    let row: string = str_concat(&"{\"id\":", &q(&id));
+                    let row2: string = str_concat(&row, &",\"provider\":\"cloudflare\",\"creds\":{\"api_token\":");
+                    let row3: string = str_concat(&row2, &q(&secret));
+                    let row4: string = str_concat(&row3, &"}}");
+                    providers = str_concat(&providers, &row4);
+                    seen_extra = str_concat(&seen_extra, &secret);
+                    seen_extra = str_concat(&seen_extra, &"\n");
+                }
+            }
+        }
+        e = e + 1;
+    }
+    providers = str_concat(&providers, &"]");
+    let zn: int64 = json_count(raw, &"zones");
+    let mut entries: string = "[";
+    e = 0;
+    while e < en {
+        if e > 0 {
+            entries = str_concat(&entries, &",");
+        }
+        let basee: string = index_path(&"entries", e);
+        let name: string = json_string(raw, &str_concat(&basee, &".name"));
+        let zone_id: string = json_string(raw, &str_concat(&basee, &".zone_id"));
+        let secret: string = json_string(raw, &str_concat(&basee, &".key"));
+        let mut pid: string = "";
+        let mut k2: int64 = 0;
+        while k2 < kn {
+            let kb: string = index_path(&"keys", k2);
+            let kv: string = json_string(raw, &str_concat(&kb, &".key"));
+            if eq(&kv, &secret) {
+                let named: string = json_string(raw, &str_concat(&kb, &".name"));
+                if eq(&named, &"") {
+                    let ntxt: string = int_to_string(k2 + 1);
+                    pid = str_concat(&"cf-", &ntxt);
+                } else {
+                    pid = move named;
+                }
+            }
+            k2 = k2 + 1;
+        }
+        if eq(&pid, &"") {
+            let digest: string = sha256_hex(&secret);
+            let prefix: string = str_slice(&digest, 0, 8);
+            pid = str_concat(&"cf-", &prefix);
+        }
+        let mut zone: string = "";
+        let mut z: int64 = 0;
+        while z < zn {
+            let zb: string = index_path(&"zones", z);
+            let zid: string = json_string(raw, &str_concat(&zb, &".zone_id"));
+            if eq(&zid, &zone_id) {
+                zone = json_string(raw, &str_concat(&zb, &".domain"));
+            }
+            z = z + 1;
+        }
+        let proxied: string = json_string(raw, &str_concat(&basee, &".proxied"));
+        let mut prox: string = "false";
+        if eq(&proxied, &"true") {
+            prox = "true";
+        }
+        let types_path: string = str_concat(&basee, &".types");
+        let tc: int64 = json_count(raw, &types_path);
+        let mut types: string = "[";
+        if tc <= 0 {
+            types = "[\"A\"]";
+        } else {
+            let mut t: int64 = 0;
+            while t < tc {
+                if t > 0 {
+                    types = str_concat(&types, &",");
+                }
+                let tv: string = json_string(raw, &index_path(&types_path, t));
+                types = str_concat(&types, &q(&tv));
+                t = t + 1;
+            }
+            types = str_concat(&types, &"]");
+        }
+        let idn: string = int_to_string(e + 1);
+        let id: string = str_concat(&"entry-", &idn);
+        let mut row: string = str_concat(&"{\"id\":", &q(&id));
+        row = str_concat(&row, &",\"name\":");
+        row = str_concat(&row, &q(&name));
+        row = str_concat(&row, &",\"zone\":");
+        row = str_concat(&row, &q(&zone));
+        row = str_concat(&row, &",\"provider_id\":");
+        row = str_concat(&row, &q(&pid));
+        row = str_concat(&row, &",\"types\":");
+        row = str_concat(&row, &types);
+        row = str_concat(&row, &",\"ttl\":1,\"options\":{\"zone_id\":");
+        row = str_concat(&row, &q(&zone_id));
+        row = str_concat(&row, &",\"proxied\":\"");
+        row = str_concat(&row, &prox);
+        row = str_concat(&row, &"\"}}");
+        entries = str_concat(&entries, &row);
+        e = e + 1;
+    }
+    entries = str_concat(&entries, &"]");
+    let mut out: string = "{\"version\":2,\"settings\":{\"interval\":\"5m\",\"timeout\":\"15s\",\"concurrency\":4},\"providers\":";
+    out = str_concat(&out, &providers);
+    out = str_concat(&out, &",\"entries\":");
+    out = str_concat(&out, &entries);
+    out = str_concat(&out, &"}");
+    return out;
+}
+
+pub fn prepare_config(raw: &string) -> Result<string, string> effect(trap) {
+    let root: Option<int64> = json_len(raw, &"");
+    match move root {
+        Some(_) => {}
+        None => {
+            return Err("parse config json");
+        }
+    }
+    let version: string = json_string(raw, &"version");
+    if eq(&version, &"2") {
+        let owned: string = str_concat(raw, &"");
+        return Ok(move owned);
+    }
+    if was_v1(raw) {
+        return Ok(migrate_v1(raw));
+    }
+    if eq(&version, &"") {
+        let owned2: string = str_concat(raw, &"");
+        return Ok(move owned2);
+    }
+    if eq(&version, &"0") {
+        let owned3: string = str_concat(raw, &"");
+        return Ok(move owned3);
+    }
+    return Err("config version must be 2");
+}

@@ -1,0 +1,363 @@
+use "text.bur";
+use "config.bur";
+use "wire.bur";
+use "http.bur";
+
+fn bearer(token: &string) -> string effect() {
+    let value: string = str_concat(&"Bearer ", token);
+    let line: string = hdr(&"Authorization", &value);
+    return str_concat(&line, &"Accept: application/json\n");
+}
+
+fn with_json(headers: &string) -> string effect() {
+    return str_concat(headers, &"Content-Type: application/json\n");
+}
+
+fn ttl_same(raw_ttl: int64, existing: &string, want: int64) -> bool effect(trap) {
+    if raw_ttl == 0 {
+        return true;
+    }
+    let parsed: Option<int64> = string_to_int(existing);
+    match move parsed {
+        Some(n: int64) => { return n == want; }
+        None => { return false; }
+    }
+}
+
+fn cf_fail(body: &string, what: &string) -> string effect() {
+    let msg: string = json_string(body, &"errors.0.message");
+    let code: string = json_string(body, &"errors.0.code");
+    let mut out: string = str_concat(what, &": ");
+    if !eq(&code, &"") {
+        out = str_concat(&out, &"[");
+        out = str_concat(&out, &code);
+        out = str_concat(&out, &"] ");
+    }
+    if eq(&msg, &"") {
+        return str_concat(&out, &"unknown error");
+    }
+    return str_concat(&out, &msg);
+}
+
+pub fn cloudflare_verify(net: &Net, env: &Env, raw: &string, pi: int64) -> Result<string, string> effect(net, env, trap) {
+    let token: Result<string, string> = must_cred(env, raw, pi, &"api_token");
+    match move token {
+        Ok(tok: string) => {
+            let base: Result<string, string> = service_base(env, raw, pi, &"https://api.cloudflare.com/client/v4");
+            match move base {
+                Ok(root: string) => {
+                    let url: string = str_concat(&root, &"/user/tokens/verify");
+                    let got: Result<string, string> = http_exchange(net, &"GET", &url, &bearer(&tok), &"");
+                    match move got {
+                        Ok(packed: string) => {
+                            let body: Result<string, string> = http_ok_body(&packed, &"cloudflare verify");
+                            match move body {
+                                Ok(text: string) => {
+                                    let ok: string = json_string(&text, &"success");
+                                    let status: string = json_string(&text, &"result.status");
+                                    if eq(&ok, &"true") {
+                                        if eq(&status, &"active") {
+                                            return Ok("ok");
+                                        }
+                                    }
+                                    return Err(cf_fail(&text, &"cloudflare token invalid or inactive"));
+                                }
+                                Err(msg: string) => { return Err(move msg); }
+                            }
+                        }
+                        Err(msg: string) => { return Err(move msg); }
+                    }
+                }
+                Err(msg: string) => { return Err(move msg); }
+            }
+        }
+        Err(msg: string) => { return Err(move msg); }
+    }
+}
+
+pub fn cloudflare_update(net: &Net, env: &Env, raw: &string, pi: int64, ei: int64, typ: &string, ip: &string, dry: bool) -> Result<string, string> effect(net, env, trap) {
+    let token: Result<string, string> = must_cred(env, raw, pi, &"api_token");
+    match move token {
+        Ok(tok: string) => {
+            let base: Result<string, string> = service_base(env, raw, pi, &"https://api.cloudflare.com/client/v4");
+            match move base {
+                Ok(root: string) => {
+                    let domain: string = normalize_name(&entry_field(raw, ei, &"name"));
+                    let zone: string = resolved_zone(&domain, &entry_field(raw, ei, &"zone"));
+                    let headers: string = bearer(&tok);
+                    let mut zone_id: string = str_trim(&option_field(raw, ei, &"zone_id"));
+                    if eq(&zone_id, &"") {
+                        let mut zurl: string = str_concat(&root, &"/zones?name=");
+                        zurl = str_concat(&zurl, &url_encode(&zone));
+                        let got: Result<string, string> = http_exchange(net, &"GET", &zurl, &headers, &"");
+                        match move got {
+                            Ok(packed: string) => {
+                                let body: Result<string, string> = http_ok_body(&packed, &"lookup zone");
+                                match move body {
+                                    Ok(text: string) => {
+                                        if !eq(&json_string(&text, &"success"), &"true") {
+                                            return Err(cf_fail(&text, &"lookup zone"));
+                                        }
+                                        zone_id = json_string(&text, &"result.0.id");
+                                        if eq(&zone_id, &"") {
+                                            let msg: string = str_concat(&"zone not found in Cloudflare account ", &zone);
+                                            return Err(move msg);
+                                        }
+                                    }
+                                    Err(msg: string) => { return Err(move msg); }
+                                }
+                            }
+                            Err(msg: string) => { return Err(move msg); }
+                        }
+                    }
+                    let raw_ttl: int64 = entry_ttl_raw(raw, ei);
+                    let ttl: int64 = effective_ttl(raw, ei, 1);
+                    let proxied: bool = flag_true(&option_field(raw, ei, &"proxied"));
+                    let mut list: string = str_concat(&root, &"/zones/");
+                    list = str_concat(&list, &url_encode(&zone_id));
+                    list = str_concat(&list, &"/dns_records?name=");
+                    list = str_concat(&list, &url_encode(&domain));
+                    list = str_concat(&list, &"&type=");
+                    list = str_concat(&list, &url_encode(typ));
+                    let got: Result<string, string> = http_exchange(net, &"GET", &list, &headers, &"");
+                    match move got {
+                        Ok(packed: string) => {
+                            let body: Result<string, string> = http_ok_body(&packed, &"cloudflare list records");
+                            match move body {
+                                Ok(text: string) => {
+                                    if !eq(&json_string(&text, &"success"), &"true") {
+                                        return Err(cf_fail(&text, &"cloudflare list records"));
+                                    }
+                                    let count: int64 = json_count(&text, &"result");
+                                    let mut prox_txt: string = "false";
+                                    if proxied { prox_txt = "true"; }
+                                    let ttl_s: string = int_to_string(ttl);
+                                    let mut payload: string = "{\"name\":";
+                                    payload = str_concat(&payload, &quote_json(&domain));
+                                    payload = str_concat(&payload, &",\"type\":");
+                                    payload = str_concat(&payload, &quote_json(typ));
+                                    payload = str_concat(&payload, &",\"content\":");
+                                    payload = str_concat(&payload, &quote_json(ip));
+                                    payload = str_concat(&payload, &",\"proxied\":");
+                                    payload = str_concat(&payload, &prox_txt);
+                                    payload = str_concat(&payload, &",\"ttl\":");
+                                    payload = str_concat(&payload, &ttl_s);
+                                    payload = str_concat(&payload, &"}");
+                                    if count == 0 {
+                                        if dry { return Ok(outcome(&"created", &"", ip, true)); }
+                                        let mut create: string = str_concat(&root, &"/zones/");
+                                        create = str_concat(&create, &url_encode(&zone_id));
+                                        create = str_concat(&create, &"/dns_records");
+                                        let post: Result<string, string> = http_exchange(net, &"POST", &create, &with_json(&headers), &payload);
+                                        match move post {
+                                            Ok(pp: string) => {
+                                                let done: Result<string, string> = http_ok_body(&pp, &"cloudflare create record");
+                                                match move done {
+                                                    Ok(created: string) => {
+                                                        if !eq(&json_string(&created, &"success"), &"true") {
+                                                            return Err(cf_fail(&created, &"cloudflare create record"));
+                                                        }
+                                                        return Ok(outcome(&"created", &"", ip, false));
+                                                    }
+                                                    Err(msg: string) => { return Err(move msg); }
+                                                }
+                                            }
+                                            Err(msg: string) => { return Err(move msg); }
+                                        }
+                                    }
+                                    let old: string = json_string(&text, &"result.0.content");
+                                    let old_prox: string = json_string(&text, &"result.0.proxied");
+                                    let old_ttl: string = json_string(&text, &"result.0.ttl");
+                                    let rid: string = json_string(&text, &"result.0.id");
+                                    let mut prox_ok: bool = false;
+                                    if proxied {
+                                        if eq(&old_prox, &"true") { prox_ok = true; }
+                                    } else {
+                                        if !eq(&old_prox, &"true") { prox_ok = true; }
+                                    }
+                                    if eq(&old, ip) {
+                                        if prox_ok {
+                                            if ttl_same(raw_ttl, &old_ttl, ttl) {
+                                                return Ok(outcome(&"skipped", &old, ip, dry));
+                                            }
+                                        }
+                                    }
+                                    if dry { return Ok(outcome(&"updated", &old, ip, true)); }
+                                    let mut upd: string = str_concat(&root, &"/zones/");
+                                    upd = str_concat(&upd, &url_encode(&zone_id));
+                                    upd = str_concat(&upd, &"/dns_records/");
+                                    upd = str_concat(&upd, &url_encode(&rid));
+                                    let put: Result<string, string> = http_exchange(net, &"PUT", &upd, &with_json(&headers), &payload);
+                                    match move put {
+                                        Ok(pp: string) => {
+                                            let done: Result<string, string> = http_ok_body(&pp, &"cloudflare update record");
+                                            match move done {
+                                                Ok(updated: string) => {
+                                                    if !eq(&json_string(&updated, &"success"), &"true") {
+                                                        return Err(cf_fail(&updated, &"cloudflare update record"));
+                                                    }
+                                                    return Ok(outcome(&"updated", &old, ip, false));
+                                                }
+                                                Err(msg: string) => { return Err(move msg); }
+                                            }
+                                        }
+                                        Err(msg: string) => { return Err(move msg); }
+                                    }
+                                }
+                                Err(msg: string) => { return Err(move msg); }
+                            }
+                        }
+                        Err(msg: string) => { return Err(move msg); }
+                    }
+                }
+                Err(msg: string) => { return Err(move msg); }
+            }
+        }
+        Err(msg: string) => { return Err(move msg); }
+    }
+}
+
+pub fn powerdns_verify(net: &Net, env: &Env, raw: &string, pi: int64) -> Result<string, string> effect(net, env, trap) {
+    let key: Result<string, string> = must_cred(env, raw, pi, &"api_key");
+    let url: Result<string, string> = must_cred(env, raw, pi, &"api_url");
+    match move key {
+        Ok(k: string) => {
+            match move url {
+                Ok(root: string) => {
+                    let server: Result<string, string> = cred(env, raw, pi, &"server_id");
+                    match move server {
+                        Ok(sid0: string) => {
+                            let mut sid: string = str_trim(&sid0);
+                            if eq(&sid, &"") { sid = "localhost"; }
+                            let mut target: string = trim_slash(&root);
+                            target = str_concat(&target, &"/api/v1/servers/");
+                            target = str_concat(&target, &url_encode(&sid));
+                            let headers: string = hdr(&"X-API-Key", &k);
+                            let got: Result<string, string> = http_exchange(net, &"GET", &target, &headers, &"");
+                            match move got {
+                                Ok(packed: string) => {
+                                    let body: Result<string, string> = http_ok_body(&packed, &"powerdns verify");
+                                    match move body {
+                                        Ok(_) => { return Ok("ok"); }
+                                        Err(msg: string) => { return Err(move msg); }
+                                    }
+                                }
+                                Err(msg: string) => { return Err(move msg); }
+                            }
+                        }
+                        Err(msg: string) => { return Err(move msg); }
+                    }
+                }
+                Err(msg: string) => { return Err(move msg); }
+            }
+        }
+        Err(msg: string) => { return Err(move msg); }
+    }
+}
+
+pub fn powerdns_update(net: &Net, env: &Env, raw: &string, pi: int64, ei: int64, typ: &string, ip: &string, dry: bool) -> Result<string, string> effect(net, env, trap) {
+    let key: Result<string, string> = must_cred(env, raw, pi, &"api_key");
+    match move key {
+        Ok(k: string) => {
+            let root_res: Result<string, string> = must_cred(env, raw, pi, &"api_url");
+            match move root_res {
+                Ok(root0: string) => {
+                    let endpoint: Result<string, string> = service_base(env, raw, pi, &root0);
+                    match move endpoint {
+                        Ok(root: string) => {
+                            let sid0: Result<string, string> = cred(env, raw, pi, &"server_id");
+                            match move sid0 {
+                                Ok(sid_raw: string) => {
+                                    let mut sid: string = str_trim(&sid_raw);
+                                    if eq(&sid, &"") { sid = "localhost"; }
+                                    let domain: string = normalize_name(&entry_field(raw, ei, &"name"));
+                                    let zone: string = resolved_zone(&domain, &entry_field(raw, ei, &"zone"));
+                                    let zone_id: string = str_concat(&zone, &".");
+                                    let fqdn: string = str_concat(&domain, &".");
+                                    let raw_ttl: int64 = entry_ttl_raw(raw, ei);
+                                    let ttl: int64 = effective_ttl(raw, ei, 300);
+                                    let mut url: string = trim_slash(&root);
+                                    url = str_concat(&url, &"/api/v1/servers/");
+                                    url = str_concat(&url, &url_encode(&sid));
+                                    url = str_concat(&url, &"/zones/");
+                                    url = str_concat(&url, &url_encode(&zone_id));
+                                    let headers: string = str_concat(&hdr(&"X-API-Key", &k), &"Accept: application/json\n");
+                                    let got: Result<string, string> = http_exchange(net, &"GET", &url, &headers, &"");
+                                    match move got {
+                                        Ok(packed: string) => {
+                                            let body: Result<string, string> = http_ok_body(&packed, &"powerdns get zone");
+                                            match move body {
+                                                Ok(text: string) => {
+                                                    let n: int64 = json_count(&text, &"rrsets");
+                                                    let mut i: int64 = 0;
+                                                    let mut old: string = "";
+                                                    let mut found: bool = false;
+                                                    let mut old_ttl: string = "";
+                                                    let mut disabled: string = "";
+                                                    while i < n {
+                                                        let path: string = index_path(&"rrsets", i);
+                                                        let name: string = json_string(&text, &str_concat(&path, &".name"));
+                                                        let rtype: string = json_string(&text, &str_concat(&path, &".type"));
+                                                        if eqi(&name, &fqdn) {
+                                                            if eq(&rtype, typ) {
+                                                                found = true;
+                                                                old = json_string(&text, &str_concat(&path, &".records.0.content"));
+                                                                old_ttl = json_string(&text, &str_concat(&path, &".ttl"));
+                                                                disabled = json_string(&text, &str_concat(&path, &".records.0.disabled"));
+                                                                i = n;
+                                                            }
+                                                        }
+                                                        if i < n { i = i + 1; }
+                                                    }
+                                                    if found {
+                                                        if eq(&old, ip) {
+                                                            if !eq(&disabled, &"true") {
+                                                                if ttl_same(raw_ttl, &old_ttl, ttl) {
+                                                                    return Ok(outcome(&"skipped", &old, ip, dry));
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    let mut action: string = "created";
+                                                    if found { action = "updated"; }
+                                                    if dry { return Ok(outcome(&action, &old, ip, true)); }
+                                                    let ttl_s: string = int_to_string(ttl);
+                                                    let mut payload: string = "{\"rrsets\":[{\"name\":";
+                                                    payload = str_concat(&payload, &quote_json(&fqdn));
+                                                    payload = str_concat(&payload, &",\"type\":");
+                                                    payload = str_concat(&payload, &quote_json(typ));
+                                                    payload = str_concat(&payload, &",\"ttl\":");
+                                                    payload = str_concat(&payload, &ttl_s);
+                                                    payload = str_concat(&payload, &",\"changetype\":\"REPLACE\",\"records\":[{\"content\":");
+                                                    payload = str_concat(&payload, &quote_json(ip));
+                                                    payload = str_concat(&payload, &",\"disabled\":false}]}]}");
+                                                    let patch: Result<string, string> = http_exchange(net, &"PATCH", &url, &with_json(&headers), &payload);
+                                                    match move patch {
+                                                        Ok(pp: string) => {
+                                                            let done: Result<string, string> = http_ok_body(&pp, &"powerdns patch rrset");
+                                                            match move done {
+                                                                Ok(_) => { return Ok(outcome(&action, &old, ip, false)); }
+                                                                Err(msg: string) => { return Err(move msg); }
+                                                            }
+                                                        }
+                                                        Err(msg: string) => { return Err(move msg); }
+                                                    }
+                                                }
+                                                Err(msg: string) => { return Err(move msg); }
+                                            }
+                                        }
+                                        Err(msg: string) => { return Err(move msg); }
+                                    }
+                                }
+                                Err(msg: string) => { return Err(move msg); }
+                            }
+                        }
+                        Err(msg: string) => { return Err(move msg); }
+                    }
+                }
+                Err(msg: string) => { return Err(move msg); }
+            }
+        }
+        Err(msg: string) => { return Err(move msg); }
+    }
+}

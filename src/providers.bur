@@ -1,0 +1,66 @@
+use "text.bur";
+use "config.bur";
+use "wire.bur";
+use "webhook.bur";
+use "duckdns.bur";
+use "plain.bur";
+use "rest.bur";
+use "cloud.bur";
+use "host.bur";
+use "signed.bur";
+use "cloudsign.bur";
+use "rfc2136.bur";
+
+pub fn provider_verify(net: &Net, env: &Env, clock: &Clock, raw: &string, pi: int64) -> Result<string, string> effect(net, env, clock, trap) {
+    let kind: string = provider_field(raw, pi, &"provider");
+    if eq(&kind, &"webhook") { return webhook_verify(env, raw, pi); }
+    if eq(&kind, &"duckdns") {
+        let tok: Result<string, string> = must_cred(env, raw, pi, &"token");
+        match move tok {
+            Ok(_) => { return Ok("ok"); }
+            Err(msg: string) => { return Err(move msg); }
+        }
+    }
+    if eq(&kind, &"dyndns2") { return dyndns2_verify(net, env, raw, pi); }
+    if eq(&kind, &"rfc2136") { return rfc2136_verify(net, env, clock, raw, pi); }
+    if eq(&kind, &"cloudflare") { return cloudflare_verify(net, env, raw, pi); }
+    if eq(&kind, &"desec") { return desec_verify(net, env, raw, pi); }
+    if eq(&kind, &"dynv6") { return dynv6_verify(net, env, raw, pi); }
+    if eq(&kind, &"powerdns") { return powerdns_verify(net, env, raw, pi); }
+    if eq(&kind, &"bunny") { return bunny_verify(net, env, raw, pi); }
+    if eq(&kind, &"digitalocean") { return do_verify(net, env, raw, pi); }
+    if eq(&kind, &"gandi") { return gandi_verify(net, env, raw, pi); }
+    if eq(&kind, &"godaddy") { return godaddy_verify(net, env, raw, pi); }
+    if eq(&kind, &"hetzner") { return hetzner_verify(net, env, raw, pi); }
+    if eq(&kind, &"namecheap") { return namecheap_verify(net, env, raw, pi); }
+    if eq(&kind, &"porkbun") { return porkbun_verify(net, env, raw, pi); }
+    if eq(&kind, &"route53") { return route53_verify(net, env, clock, raw, pi); }
+    if eq(&kind, &"alidns") { return alidns_verify(net, env, clock, raw, pi); }
+    if eq(&kind, &"dnspod") { return dnspod_verify(net, env, clock, raw, pi); }
+    if eq(&kind, &"huaweicloud") { return huawei_verify(net, env, clock, raw, pi); }
+    return Err("unsupported provider");
+}
+
+pub fn provider_update(net: &Net, env: &Env, clock: &Clock, raw: &string, pi: int64, ei: int64, typ: &string, ip: &string, dry: bool) -> Result<string, string> effect(net, env, clock, trap) {
+    let kind: string = provider_field(raw, pi, &"provider");
+    if eq(&kind, &"webhook") { return webhook_update(net, env, raw, pi, ei, typ, ip, dry); }
+    if eq(&kind, &"duckdns") { return duckdns_update(net, env, raw, pi, ei, typ, ip, dry); }
+    if eq(&kind, &"dyndns2") { return dyndns2_update(net, env, raw, pi, ei, typ, ip, dry); }
+    if eq(&kind, &"rfc2136") { return rfc2136_update(net, env, clock, raw, pi, ei, typ, ip, dry); }
+    if eq(&kind, &"cloudflare") { return cloudflare_update(net, env, raw, pi, ei, typ, ip, dry); }
+    if eq(&kind, &"desec") { return desec_update(net, env, raw, pi, ei, typ, ip, dry); }
+    if eq(&kind, &"dynv6") { return dynv6_update(net, env, raw, pi, ei, typ, ip, dry); }
+    if eq(&kind, &"powerdns") { return powerdns_update(net, env, raw, pi, ei, typ, ip, dry); }
+    if eq(&kind, &"bunny") { return bunny_update(net, env, raw, pi, ei, typ, ip, dry); }
+    if eq(&kind, &"digitalocean") { return do_update(net, env, raw, pi, ei, typ, ip, dry); }
+    if eq(&kind, &"gandi") { return gandi_update(net, env, raw, pi, ei, typ, ip, dry); }
+    if eq(&kind, &"godaddy") { return godaddy_update(net, env, raw, pi, ei, typ, ip, dry); }
+    if eq(&kind, &"hetzner") { return hetzner_update(net, env, raw, pi, ei, typ, ip, dry); }
+    if eq(&kind, &"namecheap") { return namecheap_update(net, env, raw, pi, ei, typ, ip, dry); }
+    if eq(&kind, &"porkbun") { return porkbun_update(net, env, raw, pi, ei, typ, ip, dry); }
+    if eq(&kind, &"route53") { return route53_update(net, env, clock, raw, pi, ei, typ, ip, dry); }
+    if eq(&kind, &"alidns") { return alidns_update(net, env, clock, raw, pi, ei, typ, ip, dry); }
+    if eq(&kind, &"dnspod") { return dnspod_update(net, env, clock, raw, pi, ei, typ, ip, dry); }
+    if eq(&kind, &"huaweicloud") { return huawei_update(net, env, clock, raw, pi, ei, typ, ip, dry); }
+    return Err("unsupported provider");
+}

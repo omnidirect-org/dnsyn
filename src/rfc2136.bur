@@ -1,0 +1,267 @@
+use "text.bur";
+use "config.bur";
+use "wire.bur";
+use "dns.bur";
+
+fn tsig_alg(raw: &string) -> Result<string, string> effect(trap) {
+    let trimmed: string = str_trim(raw);
+    let low: string = str_lower(&trimmed);
+    let mut s: string = str_concat(&low, &"");
+    if has_suffix(&s, &".") {
+        s = strip_suffix(&s, &".");
+    }
+    if eq(&s, &"") {
+        return Ok("hmac-sha256");
+    }
+    if eq(&s, &"hmac-sha256") {
+        return Ok("hmac-sha256");
+    }
+    if eq(&s, &"hmac-sha512") {
+        return Ok("hmac-sha512");
+    }
+    if eq(&s, &"hmac-sha1") {
+        return Ok("hmac-sha1");
+    }
+    if eq(&s, &"hmac-md5") {
+        return Ok("hmac-md5.sig-alg.reg.int");
+    }
+    let msg: string = str_concat(&"rfc2136: unsupported tsig_algorithm ", raw);
+    return Err(move msg);
+}
+
+fn exchange(net: &Net, host: &string, port: int64, proto: &string, payload: &string, timeout: int64) -> Result<string, string> effect(net) {
+    if eq(proto, &"tcp") {
+        return tcp_sendrecv(net, host, port, payload, timeout, 1);
+    }
+    return udp_sendrecv(net, host, port, payload, timeout);
+}
+
+fn proto_of(raw: &string) -> Result<string, string> effect(trap) {
+    let t: string = str_trim(raw);
+    let low: string = str_lower(&t);
+    if eq(&low, &"") {
+        return Ok("udp");
+    }
+    if eq(&low, &"udp") {
+        return Ok("udp");
+    }
+    if eq(&low, &"tcp") {
+        return Ok("tcp");
+    }
+    return Err("rfc2136: unsupported protocol");
+}
+
+pub fn rfc2136_verify(net: &Net, env: &Env, clock: &Clock, raw: &string, pi: int64) -> Result<string, string> effect(net, env, clock, trap) {
+    let server: Result<string, string> = must_cred(env, raw, pi, &"server");
+    let name: Result<string, string> = must_cred(env, raw, pi, &"tsig_name");
+    let secret: Result<string, string> = must_cred(env, raw, pi, &"tsig_secret");
+    match move server {
+        Ok(addr: string) => {
+            match move name {
+                Ok(_) => {
+                    match move secret {
+                        Ok(_) => {
+                            let alg_raw: Result<string, string> = cred(env, raw, pi, &"tsig_algorithm");
+                            match move alg_raw {
+                                Ok(alg_txt: string) => {
+                                    let alg: Result<string, string> = tsig_alg(&alg_txt);
+                                    match move alg {
+                                        Ok(_) => {
+                                            let proto_raw: Result<string, string> = cred(env, raw, pi, &"protocol");
+                                            match move proto_raw {
+                                                Ok(proto_txt: string) => {
+                                                    let proto: Result<string, string> = proto_of(&proto_txt);
+                                                    match move proto {
+                                                        Ok(p: string) => {
+                                                            let host: string = dns_host(&addr);
+                                                            let port: int64 = dns_port(&addr);
+                                                            let now: int64 = clock_now_ms(clock);
+                                                            let id: int64 = unix_secs(now) % 65536;
+                                                            let query: string = dns_query(id, &".", 6);
+                                                            let got: Result<string, string> = exchange(net, &host, port, &p, &query, 5000);
+                                                            match move got {
+                                                                Ok(_) => {
+                                                                    return Ok("ok");
+                                                                }
+                                                                Err(msg: string) => {
+                                                                    let wrapped: string = str_concat(&"rfc2136 probe ", &addr);
+                                                                    let wrapped2: string = str_concat(&wrapped, &": ");
+                                                                    return Err(str_concat(&wrapped2, &msg));
+                                                                }
+                                                            }
+                                                        }
+                                                        Err(msg: string) => {
+                                                            return Err(move msg);
+                                                        }
+                                                    }
+                                                }
+                                                Err(msg: string) => {
+                                                    return Err(move msg);
+                                                }
+                                            }
+                                        }
+                                        Err(msg: string) => {
+                                            return Err(move msg);
+                                        }
+                                    }
+                                }
+                                Err(msg: string) => {
+                                    return Err(move msg);
+                                }
+                            }
+                        }
+                        Err(msg: string) => {
+                            return Err(move msg);
+                        }
+                    }
+                }
+                Err(msg: string) => {
+                    return Err(move msg);
+                }
+            }
+        }
+        Err(msg: string) => {
+            return Err(move msg);
+        }
+    }
+}
+
+pub fn rfc2136_update(net: &Net, env: &Env, clock: &Clock, raw: &string, pi: int64, ei: int64, typ: &string, ip: &string, dry: bool) -> Result<string, string> effect(net, env, clock, trap) {
+    let server: Result<string, string> = must_cred(env, raw, pi, &"server");
+    let key_res: Result<string, string> = must_cred(env, raw, pi, &"tsig_name");
+    let secret_res: Result<string, string> = must_cred(env, raw, pi, &"tsig_secret");
+    match move server {
+        Ok(addr: string) => {
+            match move key_res {
+                Ok(key_name: string) => {
+                    match move secret_res {
+                        Ok(secret: string) => {
+                            let alg_raw: Result<string, string> = cred(env, raw, pi, &"tsig_algorithm");
+                            match move alg_raw {
+                                Ok(alg_txt: string) => {
+                                    let alg_res: Result<string, string> = tsig_alg(&alg_txt);
+                                    match move alg_res {
+                                        Ok(alg: string) => {
+                                            let proto_raw: Result<string, string> = cred(env, raw, pi, &"protocol");
+                                            match move proto_raw {
+                                                Ok(proto_txt: string) => {
+                                                    let proto_res: Result<string, string> = proto_of(&proto_txt);
+                                                    match move proto_res {
+                                                        Ok(proto: string) => {
+                                                            return rfc_write(net, clock, &addr, &key_name, &secret, &alg, &proto, raw, ei, typ, ip, dry);
+                                                        }
+                                                        Err(msg: string) => {
+                                                            return Err(move msg);
+                                                        }
+                                                    }
+                                                }
+                                                Err(msg: string) => {
+                                                    return Err(move msg);
+                                                }
+                                            }
+                                        }
+                                        Err(msg: string) => {
+                                            return Err(move msg);
+                                        }
+                                    }
+                                }
+                                Err(msg: string) => {
+                                    return Err(move msg);
+                                }
+                            }
+                        }
+                        Err(msg: string) => {
+                            return Err(move msg);
+                        }
+                    }
+                }
+                Err(msg: string) => {
+                    return Err(move msg);
+                }
+            }
+        }
+        Err(msg: string) => {
+            return Err(move msg);
+        }
+    }
+}
+
+fn rfc_write(net: &Net, clock: &Clock, addr: &string, key_name: &string, secret: &string, alg: &string, proto: &string, raw: &string, ei: int64, typ: &string, ip: &string, dry: bool) -> Result<string, string> effect(net, clock, trap) {
+    let decoded: Result<string, string> = b64_decode_hex(secret);
+    match move decoded {
+        Ok(secret_hex: string) => {
+            let domain: string = normalize_name(&entry_field(raw, ei, &"name"));
+            let zone: string = resolved_zone(&domain, &entry_field(raw, ei, &"zone"));
+            let ttl: int64 = effective_ttl(raw, ei, 300);
+            let mut qtype: int64 = 1;
+            if eq(typ, &"AAAA") {
+                qtype = 28;
+            }
+            let want: Result<string, string> = dns_ip_hex(ip, qtype);
+            match move want {
+                Ok(want_hex: string) => {
+                    let host: string = dns_host(addr);
+                    let port: int64 = dns_port(addr);
+                    let now: int64 = clock_now_ms(clock);
+                    let secs: int64 = unix_secs(now);
+                    let qid: int64 = secs % 65536;
+                    let query: string = dns_query(qid, &domain, qtype);
+                    let looked: Result<string, string> = exchange(net, &host, port, proto, &query, 15000);
+                    let mut current: string = "";
+                    let mut current_txt: string = "";
+                    match move looked {
+                        Ok(resp: string) => {
+                            current = dns_rdata(&resp, qtype);
+                            current_txt = dns_ip_text(&current, qtype);
+                        }
+                        Err(_) => {
+                            current = "";
+                        }
+                    }
+                    if eq(&current, &want_hex) {
+                        return Ok(outcome(&"skipped", &current_txt, ip, dry));
+                    }
+                    let mut action: string = "created";
+                    if !eq(&current, &"") {
+                        action = "updated";
+                    }
+                    if dry {
+                        return Ok(outcome(&action, &current_txt, ip, true));
+                    }
+                    let uid: int64 = (secs + 1) % 65536;
+                    let packet: Result<string, string> = dns_update(uid, &zone, &domain, qtype, ttl, &want_hex, key_name, alg, &secret_hex, secs);
+                    match move packet {
+                        Ok(wire: string) => {
+                            let wrote: Result<string, string> = exchange(net, &host, port, proto, &wire, 15000);
+                            match move wrote {
+                                Ok(resp: string) => {
+                                    let rc: int64 = dns_rcode(&resp);
+                                    if rc != 0 {
+                                        let name: string = dns_rcode_name(rc);
+                                        let msg: string = str_concat(&"rfc2136 rcode: ", &name);
+                                        return Err(move msg);
+                                    }
+                                    return Ok(outcome(&action, &current_txt, ip, false));
+                                }
+                                Err(msg: string) => {
+                                    let wrapped: string = str_concat(&"rfc2136 update ", &domain);
+                                    let wrapped2: string = str_concat(&wrapped, &": ");
+                                    return Err(str_concat(&wrapped2, &msg));
+                                }
+                            }
+                        }
+                        Err(msg: string) => {
+                            return Err(move msg);
+                        }
+                    }
+                }
+                Err(msg: string) => {
+                    return Err(move msg);
+                }
+            }
+        }
+        Err(msg: string) => {
+            return Err(move msg);
+        }
+    }
+}

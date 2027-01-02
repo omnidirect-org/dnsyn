@@ -1,0 +1,17 @@
+# Build artifacts
+/dist/
+/dnsyn
+/dnsyn.exe
+*.exe
+*.pdb
+*.log
+
+# Local config
+config.json
+.env
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

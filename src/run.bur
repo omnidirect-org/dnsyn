@@ -1,0 +1,408 @@
+use "text.bur";
+use "config.bur";
+use "wire.bur";
+use "ip.bur";
+use "providers.bur";
+
+pub fn load_config(fs: &FS, env: &Env, path: &string) -> Result<string, string> effect(fs, env, trap) {
+    let loaded: Result<string, string> = fs_read(fs, path);
+    match move loaded {
+        Ok(raw: string) => {
+            let prepared: Result<string, string> = prepare_config(&raw);
+            match move prepared {
+                Ok(cfg: string) => {
+                    let checked: Result<string, string> = check_config(env, &cfg);
+                    match move checked {
+                        Ok(_) => {
+                            return Ok(move cfg);
+                        }
+                        Err(msg: string) => {
+                            return Err(str_concat(&"invalid config: ", &msg));
+                        }
+                    }
+                }
+                Err(msg: string) => {
+                    return Err(str_concat(&"load config failed: ", &msg));
+                }
+            }
+        }
+        Err(msg: string) => {
+            return Err(str_concat(&"load config failed: ", &msg));
+        }
+    }
+}
+
+fn wants_public(src: &string) -> bool effect() {
+    let s: string = str_trim(src);
+    if eq(&s, &"") {
+        return true;
+    }
+    if eq(&s, &"public") {
+        return true;
+    }
+    if eq(&s, &"auto") {
+        return true;
+    }
+    return false;
+}
+
+fn untab(s: &string) -> string effect() {
+    return str_replace(s, &"\t", &" ");
+}
+
+fn job_ip(net: &Net, source: &string, typ: &string, v4: &string, v4err: &string, v6: &string, v6err: &string) -> Result<string, string> effect(net, trap) {
+    let v6b: bool = eq(typ, &"AAAA");
+    if wants_public(source) {
+        if v6b {
+            if !eq(v6err, &"") {
+                return Err(str_concat(&"public AAAA unavailable: ", v6err));
+            }
+            if eq(v6, &"") {
+                return Err("public AAAA not probed");
+            }
+            return Ok(str_concat(v6, &""));
+        }
+        if !eq(v4err, &"") {
+            return Err(str_concat(&"public A unavailable: ", v4err));
+        }
+        if eq(v4, &"") {
+            return Err("public A not probed");
+        }
+        return Ok(str_concat(v4, &""));
+    }
+    return resolve_ip(net, source, v6b);
+}
+
+pub fn sync_lines(env: &Env, net: &Net, clock: &Clock, raw: &string, dry: bool, only: &string) -> Result<string, string> effect(env, net, clock, trap) {
+    let ec: int64 = entry_count(raw);
+    let mut need4: bool = false;
+    let mut need6: bool = false;
+    let mut e: int64 = 0;
+    while e < ec {
+        if entry_enabled(raw, e) {
+            let id: string = entry_field(raw, e, &"id");
+            let mut take: bool = true;
+            if !eq(only, &"") {
+                if !eq(&id, only) {
+                    take = false;
+                }
+            }
+            if take {
+                let src: string = entry_field(raw, e, &"ip_source");
+                if wants_public(&src) {
+                    let tc: int64 = type_count(raw, e);
+                    let mut t: int64 = 0;
+                    while t < tc {
+                        let typ: string = type_at(raw, e, t);
+                        if eq(&typ, &"AAAA") {
+                            need6 = true;
+                        } else {
+                            need4 = true;
+                        }
+                        t = t + 1;
+                    }
+                }
+            }
+        }
+        e = e + 1;
+    }
+    let mut v4: string = "";
+    let mut v4err: string = "";
+    let mut v6: string = "";
+    let mut v6err: string = "";
+    if need4 {
+        let got: Result<string, string> = public_ip(net, false);
+        match move got {
+            Ok(ip: string) => { v4 = move ip; }
+            Err(msg: string) => { v4err = move msg; }
+        }
+    }
+    if need6 {
+        let got6: Result<string, string> = public_ip(net, true);
+        match move got6 {
+            Ok(ip: string) => { v6 = move ip; }
+            Err(msg: string) => { v6err = move msg; }
+        }
+    }
+    let mut created: int64 = 0;
+    let mut updated: int64 = 0;
+    let mut skipped: int64 = 0;
+    let mut failed: int64 = 0;
+    let mut events: string = "";
+    e = 0;
+    while e < ec {
+        if entry_enabled(raw, e) {
+            let id: string = entry_field(raw, e, &"id");
+            let mut take2: bool = true;
+            if !eq(only, &"") {
+                if !eq(&id, only) {
+                    take2 = false;
+                }
+            }
+            if take2 {
+                let name: string = entry_field(raw, e, &"name");
+                let pid: string = entry_field(raw, e, &"provider_id");
+                let src: string = entry_field(raw, e, &"ip_source");
+                let pi: int64 = provider_index(raw, &pid);
+                let tc: int64 = type_count(raw, e);
+                let mut t: int64 = 0;
+                while t < tc {
+                    let typ: string = type_at(raw, e, t);
+                    let t0: int64 = clock_now_ms(clock);
+                    let mut action: string = "";
+                    let mut old: string = "";
+                    let mut new_ip: string = "";
+                    let mut message: string = "";
+                    let mut err: string = "";
+                    let mut provider: string = "";
+                    if pi < 0 {
+                        err = str_concat(&"unknown provider account ", &pid);
+                        failed = failed + 1;
+                    } else {
+                        provider = provider_field(raw, pi, &"provider");
+                        let ip_res: Result<string, string> = job_ip(net, &src, &typ, &v4, &v4err, &v6, &v6err);
+                        match move ip_res {
+                            Ok(ip: string) => {
+                                new_ip = str_concat(&ip, &"");
+                                let did: Result<string, string> = provider_update(net, env, clock, raw, pi, e, &typ, &ip, dry);
+                                match move did {
+                                    Ok(packed: string) => {
+                                        action = outcome_action(&packed);
+                                        old = outcome_old(&packed);
+                                        new_ip = outcome_new(&packed);
+                                        message = outcome_message(&packed);
+                                        if eq(&action, &"created") {
+                                            created = created + 1;
+                                        } else {
+                                            if eq(&action, &"updated") {
+                                                updated = updated + 1;
+                                            } else {
+                                                skipped = skipped + 1;
+                                            }
+                                        }
+                                    }
+                                    Err(msg: string) => {
+                                        err = move msg;
+                                        failed = failed + 1;
+                                    }
+                                }
+                            }
+                            Err(msg: string) => {
+                                err = move msg;
+                                failed = failed + 1;
+                            }
+                        }
+                    }
+                    let t1: int64 = clock_now_ms(clock);
+                    let mut lat: int64 = t1 - t0;
+                    if lat < 0 {
+                        lat = 0;
+                    }
+                    let mut line: string = untab(&name);
+                    line = str_concat(&line, &"\t");
+                    line = str_concat(&line, &untab(&typ));
+                    line = str_concat(&line, &"\t");
+                    line = str_concat(&line, &untab(&provider));
+                    line = str_concat(&line, &"\t");
+                    line = str_concat(&line, &untab(&action));
+                    line = str_concat(&line, &"\t");
+                    line = str_concat(&line, &untab(&old));
+                    line = str_concat(&line, &"\t");
+                    line = str_concat(&line, &untab(&new_ip));
+                    line = str_concat(&line, &"\t");
+                    line = str_concat(&line, &untab(&message));
+                    line = str_concat(&line, &"\t");
+                    line = str_concat(&line, &untab(&err));
+                    line = str_concat(&line, &"\t");
+                    line = str_concat(&line, &int_to_string(lat));
+                    line = str_concat(&line, &"\n");
+                    events = str_concat(&events, &line);
+                    t = t + 1;
+                }
+            }
+        }
+        e = e + 1;
+    }
+    let mut meta: string = "#\t";
+    meta = str_concat(&meta, &int_to_string(created));
+    meta = str_concat(&meta, &"\t");
+    meta = str_concat(&meta, &int_to_string(updated));
+    meta = str_concat(&meta, &"\t");
+    meta = str_concat(&meta, &int_to_string(skipped));
+    meta = str_concat(&meta, &"\t");
+    meta = str_concat(&meta, &int_to_string(failed));
+    meta = str_concat(&meta, &"\t");
+    meta = str_concat(&meta, &untab(&v4));
+    meta = str_concat(&meta, &"\t");
+    meta = str_concat(&meta, &untab(&v6));
+    meta = str_concat(&meta, &"\n");
+    return Ok(str_concat(&meta, &events));
+}
+
+fn write_line(io: &mut Stdio, text: &string) -> unit effect(stdio) {
+    let line: string = str_concat(text, &"\n");
+    stdio_write(io, &line);
+}
+
+pub fn print_sync(io: &mut Stdio, blob: &string, dry: bool, as_json: bool) -> int64 effect(stdio, trap) {
+    let lines: List<string> = str_split(blob, &"\n");
+    let first: Option<string> = list_clone_at(&lines, 0);
+    let mut meta: string = "";
+    match move first {
+        Some(s: string) => { meta = move s; }
+        None => { meta = ""; }
+    }
+    let created: string = tab_field(&meta, 1);
+    let updated: string = tab_field(&meta, 2);
+    let skipped: string = tab_field(&meta, 3);
+    let failed: string = tab_field(&meta, 4);
+    let v4: string = tab_field(&meta, 5);
+    let v6: string = tab_field(&meta, 6);
+    if as_json {
+        let mut dry_txt: string = "false";
+        if dry {
+            dry_txt = "true";
+        }
+        let mut obj: string = "{\"created\":";
+        obj = str_concat(&obj, &created);
+        obj = str_concat(&obj, &",\"updated\":");
+        obj = str_concat(&obj, &updated);
+        obj = str_concat(&obj, &",\"skipped\":");
+        obj = str_concat(&obj, &skipped);
+        obj = str_concat(&obj, &",\"failed\":");
+        obj = str_concat(&obj, &failed);
+        obj = str_concat(&obj, &",\"dry_run\":");
+        obj = str_concat(&obj, &dry_txt);
+        obj = str_concat(&obj, &"}");
+        write_line(io, &obj);
+    } else {
+        if dry {
+            write_line(io, &"── DRY RUN ──");
+        }
+        if !eq(&v4, &"") {
+            let mut row: string = str_concat(&"IPv4: ", &v4);
+            row = str_concat(&row, &" (public, 0ms)");
+            write_line(io, &row);
+        }
+        if !eq(&v6, &"") {
+            let mut row6: string = str_concat(&"IPv6: ", &v6);
+            row6 = str_concat(&row6, &" (public, 0ms)");
+            write_line(io, &row6);
+        }
+        let n: int64 = list_len(&lines);
+        let mut i: int64 = 1;
+        while i < n {
+            let item: Option<string> = list_clone_at(&lines, i);
+            match move item {
+                Some(line: string) => {
+                    if !eq(&line, &"") {
+                        let domain: string = tab_field(&line, 0);
+                        let typ: string = tab_field(&line, 1);
+                        let provider: string = tab_field(&line, 2);
+                        let message: string = tab_field(&line, 6);
+                        let err: string = tab_field(&line, 7);
+                        let lat: string = tab_field(&line, 8);
+                        if !eq(&err, &"") {
+                            let mut row: string = "  [";
+                            row = str_concat(&row, &domain);
+                            row = str_concat(&row, &" ");
+                            row = str_concat(&row, &typ);
+                            row = str_concat(&row, &"] (");
+                            row = str_concat(&row, &provider);
+                            row = str_concat(&row, &") FAIL: ");
+                            row = str_concat(&row, &err);
+                            write_line(io, &row);
+                        } else {
+                            let mut row2: string = "  [";
+                            row2 = str_concat(&row2, &domain);
+                            row2 = str_concat(&row2, &" ");
+                            row2 = str_concat(&row2, &typ);
+                            row2 = str_concat(&row2, &"] (");
+                            row2 = str_concat(&row2, &provider);
+                            row2 = str_concat(&row2, &") ");
+                            row2 = str_concat(&row2, &message);
+                            row2 = str_concat(&row2, &" (");
+                            row2 = str_concat(&row2, &lat);
+                            row2 = str_concat(&row2, &"ms)");
+                            write_line(io, &row2);
+                        }
+                    }
+                }
+                None => {}
+            }
+            i = i + 1;
+        }
+        let mut sum: string = "summary: created=";
+        sum = str_concat(&sum, &created);
+        sum = str_concat(&sum, &" updated=");
+        sum = str_concat(&sum, &updated);
+        sum = str_concat(&sum, &" skipped=");
+        sum = str_concat(&sum, &skipped);
+        sum = str_concat(&sum, &" failed=");
+        sum = str_concat(&sum, &failed);
+        write_line(io, &sum);
+    }
+    let bad: Option<int64> = string_to_int(&failed);
+    match move bad {
+        Some(n: int64) => {
+            if n > 0 {
+                return 1;
+            }
+        }
+        None => {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+pub fn run_sync(io: &mut Stdio, env: &Env, net: &Net, clock: &Clock, raw: &string, dry: bool, as_json: bool, only: &string) -> int64 effect(stdio, env, net, clock, trap) {
+    let ran: Result<string, string> = sync_lines(env, net, clock, raw, dry, only);
+    match move ran {
+        Ok(blob: string) => {
+            return print_sync(io, &blob, dry, as_json);
+        }
+        Err(msg: string) => {
+            let line: string = str_concat(&msg, &"\n");
+            stdio_error(io, &line);
+            return 1;
+        }
+    }
+}
+
+pub fn verify_accounts(io: &mut Stdio, env: &Env, net: &Net, clock: &Clock, raw: &string) -> int64 effect(stdio, env, net, clock, trap) {
+    let n: int64 = provider_count(raw);
+    let mut i: int64 = 0;
+    let mut failed: bool = false;
+    while i < n {
+        let id: string = provider_field(raw, i, &"id");
+        let kind: string = provider_field(raw, i, &"provider");
+        let checked: Result<string, string> = provider_verify(net, env, clock, raw, i);
+        match move checked {
+            Ok(_) => {
+                let mut row: string = "  [ OK ] ";
+                row = str_concat(&row, &id);
+                row = str_concat(&row, &" (");
+                row = str_concat(&row, &kind);
+                row = str_concat(&row, &")");
+                write_line(io, &row);
+            }
+            Err(msg: string) => {
+                failed = true;
+                let mut row2: string = "  [FAIL] ";
+                row2 = str_concat(&row2, &id);
+                row2 = str_concat(&row2, &" (");
+                row2 = str_concat(&row2, &kind);
+                row2 = str_concat(&row2, &"): ");
+                row2 = str_concat(&row2, &msg);
+                write_line(io, &row2);
+            }
+        }
+        i = i + 1;
+    }
+    if failed {
+        return 1;
+    }
+    write_line(io, &"config & accounts verified");
+    return 0;
+}

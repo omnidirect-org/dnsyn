@@ -1,0 +1,1120 @@
+use "text.bur";
+use "lang.bur";
+use "config.bur";
+use "catalog.bur";
+use "edit.bur";
+use "screen.bur";
+use "run.bur";
+use "deploy.bur";
+use "providers.bur";
+use "ip.bur";
+use "wire.bur";
+
+fn write_err_line(io: &mut Stdio, text: &string) -> unit effect(stdio) {
+    let line: string = str_concat(text, &"\n");
+    stdio_error(io, &line);
+}
+
+fn paint(io: &mut Stdio, frame: &string) -> unit effect(stdio) {
+    let home: string = str_concat(&esc(), &"[H");
+    let clear: string = str_concat(&esc(), &"[2J");
+    let lead: string = str_concat(&clear, &home);
+    let out: string = str_concat(&lead, frame);
+    stdio_write(io, &out);
+}
+
+fn comma(a: &string, b: &string) -> string effect() {
+    let mid: string = str_concat(a, &",");
+    return str_concat(&mid, b);
+}
+
+fn pack_view(tab: int64, cursor: int64, acct_cur: int64, rec_cur: int64, act_off: int64, deploy_tab: int64, modal: int64, modal_cur: int64, focus: int64, probing: int64, syncing: int64, dirty: int64, created: int64, updated: int64, skipped: int64, failed: int64) -> string effect() {
+    let mut s: string = int_to_string(tab);
+    s = comma(&s, &int_to_string(cursor));
+    s = comma(&s, &int_to_string(acct_cur));
+    s = comma(&s, &int_to_string(rec_cur));
+    s = comma(&s, &int_to_string(act_off));
+    s = comma(&s, &int_to_string(deploy_tab));
+    s = comma(&s, &int_to_string(modal));
+    s = comma(&s, &int_to_string(modal_cur));
+    s = comma(&s, &int_to_string(focus));
+    s = comma(&s, &int_to_string(probing));
+    s = comma(&s, &int_to_string(syncing));
+    s = comma(&s, &int_to_string(dirty));
+    s = comma(&s, &int_to_string(created));
+    s = comma(&s, &int_to_string(updated));
+    s = comma(&s, &int_to_string(skipped));
+    s = comma(&s, &int_to_string(failed));
+    return s;
+}
+
+fn fill4(tpl: &string, a: &string, b: &string, c: &string, d: &string) -> string effect(trap) {
+    let t1: string = fill1(tpl, a);
+    let t2: string = fill1(&t1, b);
+    let t3: string = fill1(&t2, c);
+    return fill1(&t3, d);
+}
+
+fn hms(clock: &Clock) -> string effect(clock, trap) {
+    let ms: int64 = clock_now_ms(clock);
+    let text: string = format_time_ms(ms);
+    let n: int64 = len(&text);
+    if n >= 19 {
+        return str_slice(&text, 11, 19);
+    }
+    return text;
+}
+
+fn locale_index(code: &string) -> int64 effect(trap) {
+    let mut i: int64 = 0;
+    while i < 12 {
+        let item: string = locale_code(i);
+        if eq(&item, code) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn script_key(script: &string) -> string effect(trap) {
+    let at: Option<int64> = str_find(script, &"\n");
+    match move at {
+        Some(i: int64) => {
+            let key: string = str_slice(script, 0, i);
+            let n: int64 = len(script);
+            let rest: string = str_slice(script, i + 1, n);
+            let mid: string = str_concat(&key, &"\t");
+            return str_concat(&mid, &rest);
+        }
+        None => {
+            return str_concat(script, &"\t");
+        }
+    }
+}
+
+fn before_tab(packed: &string) -> string effect(trap) {
+    let at: Option<int64> = str_find(packed, &"\t");
+    match move at {
+        Some(i: int64) => {
+            return str_slice(packed, 0, i);
+        }
+        None => {
+            return str_concat(packed, &"");
+        }
+    }
+}
+
+fn after_tab(packed: &string) -> string effect(trap) {
+    let at: Option<int64> = str_find(packed, &"\t");
+    match move at {
+        Some(i: int64) => {
+            let n: int64 = len(packed);
+            return str_slice(packed, i + 1, n);
+        }
+        None => {
+            return "";
+        }
+    }
+}
+
+fn is_named(key: &string) -> bool effect() {
+    if eq(key, &"up") { return true; }
+    if eq(key, &"down") { return true; }
+    if eq(key, &"left") { return true; }
+    if eq(key, &"right") { return true; }
+    if eq(key, &"enter") { return true; }
+    if eq(key, &"esc") { return true; }
+    if eq(key, &"tab") { return true; }
+    if eq(key, &"shift+tab") { return true; }
+    if eq(key, &"ctrl+c") { return true; }
+    if eq(key, &"backspace") { return true; }
+    if eq(key, &"delete") { return true; }
+    if eq(key, &"resize") { return true; }
+    if str_contains(key, &"+") { return true; }
+    if eq(key, &"") { return true; }
+    return false;
+}
+
+fn form_len(draft: &string, modal: int64) -> int64 effect(trap) {
+    if modal == 3 {
+        let kind: string = draft_get(draft, &"__kind__");
+        return cred_slots(&kind) + 1;
+    }
+    if modal == 4 {
+        return 7;
+    }
+    return 1;
+}
+
+fn form_key(draft: &string, modal: int64, focus: int64) -> string effect(trap) {
+    if modal == 3 {
+        if focus == 0 {
+            return "__id__";
+        }
+        let kind: string = draft_get(draft, &"__kind__");
+        return cred_form(&kind, focus - 1);
+    }
+    if focus == 0 { return "name"; }
+    if focus == 1 { return "zone"; }
+    if focus == 2 { return "provider_id"; }
+    if focus == 3 { return "types"; }
+    if focus == 4 { return "ttl"; }
+    if focus == 5 { return "ip_source"; }
+    return "options";
+}
+
+fn explain(locale: &string, code: &string) -> string effect(trap) {
+    if eq(code, &"rec_required") {
+        return tr(locale, &"err.rec_required");
+    }
+    if eq(code, &"bad_types") {
+        return tr(locale, &"err.bad_types");
+    }
+    if eq(code, &"bad_ttl") {
+        return tr(locale, &"err.bad_ttl");
+    }
+    if eq(code, &"bad_options") {
+        return "options must be a json object";
+    }
+    return str_concat(code, &"");
+}
+
+fn submit_account(locale: &string, raw: &string, draft: &string, edit_at: int64) -> Result<string, string> effect(trap) {
+    let id0: string = draft_get(draft, &"__id__");
+    let id: string = str_trim(&id0);
+    if eq(&id, &"") {
+        return Err(tr(locale, &"err.acct_required"));
+    }
+    let kind: string = draft_get(draft, &"__kind__");
+    if !provider_known(&kind) {
+        return Err(tr(locale, &"err.unknown_prov"));
+    }
+    let mut slot: int64 = 0;
+    while slot < 6 {
+        let key: string = cred_need(&kind, slot);
+        if eq(&key, &"") {
+            slot = 6;
+        } else {
+            let val0: string = draft_get(draft, &key);
+            let val: string = str_trim(&val0);
+            if eq(&val, &"") {
+                let msg: string = str_concat(&"missing required credential ", &key);
+                return Err(move msg);
+            }
+            slot = slot + 1;
+        }
+    }
+    let existing: int64 = provider_index(raw, &id);
+    if existing >= 0 {
+        if existing != edit_at {
+            return Err(fill1(&tr(locale, &"err.acct_exists"), &id));
+        }
+    }
+    let body: string = account_json(draft);
+    let none: int64 = missing_index();
+    let next: string = render_config(raw, &"", none, edit_at, &body, none, none, &"", none, false);
+    return Ok(move next);
+}
+
+fn submit_record(locale: &string, raw: &string, draft: &string, edit_at: int64) -> Result<string, string> effect(trap) {
+    let pid0: string = draft_get(draft, &"provider_id");
+    let pid: string = str_trim(&pid0);
+    if eq(&pid, &"") {
+        return Err(tr(locale, &"err.rec_required"));
+    }
+    let existing: int64 = provider_index(raw, &pid);
+    if existing < 0 {
+        return Err(fill1(&tr(locale, &"err.unknown_acct"), &pid));
+    }
+    let mut work: string = str_concat(draft, &"");
+    let mut id: string = "";
+    if edit_at >= 0 {
+        id = entry_field(raw, edit_at, &"id");
+        if eq(&id, &"") {
+            let n: string = int_to_string(edit_at + 1);
+            id = str_concat(&"entry-", &n);
+        }
+        let mut en: string = "true";
+        if !entry_enabled(raw, edit_at) {
+            en = "false";
+        }
+        work = draft_set(&work, &"__enabled__", &en);
+    } else {
+        let n2: string = int_to_string(entry_count(raw) + 1);
+        id = str_concat(&"entry-", &n2);
+        work = draft_set(&work, &"__enabled__", &"true");
+    }
+    work = draft_set(&work, &"__id__", &id);
+    let built: Result<string, string> = entry_json(&work);
+    match move built {
+        Ok(body: string) => {
+            let none: int64 = missing_index();
+            let next: string = render_config(raw, &"", none, none, &"", none, edit_at, &body, none, false);
+            return Ok(move next);
+        }
+        Err(code: string) => {
+            return Err(explain(locale, &code));
+        }
+    }
+}
+
+fn events_only(blob: &string) -> string effect(trap) {
+    let lines: List<string> = str_split(blob, &"\n");
+    let n: int64 = list_len(&lines);
+    let mut out: string = "";
+    let mut i: int64 = 1;
+    while i < n {
+        let got: Option<string> = list_clone_at(&lines, i);
+        match move got {
+            Some(line: string) => {
+                if !eq(&line, &"") {
+                    out = str_concat(&out, &line);
+                    out = str_concat(&out, &"\n");
+                }
+            }
+            None => {}
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+fn merge_events(old: &string, blob: &string) -> string effect(trap) {
+    let fresh: string = events_only(blob);
+    let combined: string = str_concat(&fresh, old);
+    let lines: List<string> = str_split(&combined, &"\n");
+    let n: int64 = list_len(&lines);
+    let mut out: string = "";
+    let mut kept: int64 = 0;
+    let mut i: int64 = 0;
+    while i < n {
+        if kept < 200 {
+            let got: Option<string> = list_clone_at(&lines, i);
+            match move got {
+                Some(line: string) => {
+                    if !eq(&line, &"") {
+                        out = str_concat(&out, &line);
+                        out = str_concat(&out, &"\n");
+                        kept = kept + 1;
+                    }
+                }
+                None => {}
+            }
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+fn meta_at(blob: &string, index: int64) -> string effect(trap) {
+    let lines: List<string> = str_split(blob, &"\n");
+    let got: Option<string> = list_clone_at(&lines, 0);
+    match move got {
+        Some(line: string) => {
+            return tab_field(&line, index);
+        }
+        None => {
+            return "";
+        }
+    }
+}
+
+fn num_of(text: &string) -> int64 effect() {
+    let parsed: Option<int64> = string_to_int(text);
+    match move parsed {
+        Some(n: int64) => {
+            return n;
+        }
+        None => {
+            return 0;
+        }
+    }
+}
+
+fn verify_put(blob: &string, id: &string, status: &string) -> string effect(trap) {
+    let clean: string = str_replace(status, &"\t", &" ");
+    let lines: List<string> = str_split(blob, &"\n");
+    let n: int64 = list_len(&lines);
+    let mut out: string = "";
+    let mut i: int64 = 0;
+    while i < n {
+        let got: Option<string> = list_clone_at(&lines, i);
+        match move got {
+            Some(line: string) => {
+                let pid: string = tab_field(&line, 0);
+                if !eq(&line, &"") {
+                    if !eq(&pid, id) {
+                        out = str_concat(&out, &line);
+                        out = str_concat(&out, &"\n");
+                    }
+                }
+            }
+            None => {}
+        }
+        i = i + 1;
+    }
+    out = str_concat(&out, id);
+    out = str_concat(&out, &"\t");
+    out = str_concat(&out, &clean);
+    out = str_concat(&out, &"\n");
+    return out;
+}
+
+fn kept_count(events: &string, filter: &string) -> int64 effect(trap) {
+    let lines: List<string> = str_split(events, &"\n");
+    let n: int64 = list_len(&lines);
+    let mut kept: int64 = 0;
+    let mut i: int64 = 0;
+    while i < n {
+        let got: Option<string> = list_clone_at(&lines, i);
+        match move got {
+            Some(line: string) => {
+                if !eq(&line, &"") {
+                    let action: string = tab_field(&line, 3);
+                    let err: string = tab_field(&line, 7);
+                    let mut take: bool = true;
+                    if eq(filter, &"errors") {
+                        take = !eq(&err, &"");
+                    }
+                    if eq(filter, &"changed") {
+                        take = false;
+                        if eq(&err, &"") {
+                            if eq(&action, &"created") {
+                                take = true;
+                            }
+                            if eq(&action, &"updated") {
+                                take = true;
+                            }
+                        }
+                    }
+                    if take {
+                        kept = kept + 1;
+                    }
+                }
+            }
+            None => {}
+        }
+        i = i + 1;
+    }
+    return kept;
+}
+
+fn show(io: &mut Stdio, locale: &string, path: &string, raw: &string, filter: &string, query: &string, draft: &string, events: &string, toast: &string, verify: &string, v4: &string, v6: &string, v4err: &string, v6err: &string, last_sync: &string, tab: int64, cursor: int64, acct_cur: int64, rec_cur: int64, act_off: int64, deploy_tab: int64, modal: int64, modal_cur: int64, focus: int64, probing: int64, syncing: int64, dirty: int64, created: int64, updated: int64, skipped: int64, failed: int64) -> unit effect(stdio, trap) {
+    let view: string = pack_view(tab, cursor, acct_cur, rec_cur, act_off, deploy_tab, modal, modal_cur, focus, probing, syncing, dirty, created, updated, skipped, failed);
+    let frame: string = screen(locale, path, raw, &view, filter, query, draft, events, toast, verify, v4, v6, v4err, v6err, last_sync);
+    paint(io, &frame);
+}
+
+pub fn run_tui(env: &Env, io: &mut Stdio, fs: &mut FS, clock: &Clock, net: &Net, path: &string, initial: &string, lang_override: &string, migrated: bool) -> int64 effect(env, stdio, fs, clock, net, trap) {
+    let mut raw: string = str_concat(initial, &"");
+    let configured: string = setting_string(&raw, &"language");
+    let mut locale: string = detect_locale(env, &configured);
+    if !eq(lang_override, &"") {
+        let norm: string = normalize_locale(lang_override);
+        if eq(&norm, &"") {
+            locale = "en";
+        } else {
+            locale = norm;
+        }
+    }
+    let mut toast: string = "";
+    if migrated {
+        toast = tr(&locale, &"toast.migrated");
+    }
+    let mut tab: int64 = 0;
+    let mut cursor: int64 = 0;
+    let mut acct_cur: int64 = 0;
+    let mut rec_cur: int64 = 0;
+    let mut act_off: int64 = 0;
+    let mut deploy_tab: int64 = 0;
+    let mut filter: string = "all";
+    let mut modal: int64 = 0;
+    let mut modal_cur: int64 = 0;
+    let mut focus: int64 = 0;
+    let mut query: string = "";
+    let mut draft: string = "{}";
+    let mut events: string = "";
+    let mut verify: string = "";
+    let mut v4: string = "";
+    let mut v6: string = "";
+    let mut v4err: string = "";
+    let mut v6err: string = "";
+    let mut probing: int64 = 0;
+    let mut syncing: int64 = 0;
+    let mut dirty: int64 = 0;
+    let mut created: int64 = 0;
+    let mut updated: int64 = 0;
+    let mut skipped: int64 = 0;
+    let mut failed: int64 = 0;
+    let mut last_sync: string = "";
+    let mut edit_at: int64 = missing_index();
+    let mut keys: string = "";
+    let got_keys: Option<string> = env_get(env, &"DDNS_KEYS");
+    match move got_keys {
+        Some(s: string) => {
+            keys = move s;
+        }
+        None => {}
+    }
+    let mut scripted: bool = false;
+    if !eq(&keys, &"") {
+        scripted = true;
+    }
+    let tty: int64 = term_tty(io);
+    if tty == 0 {
+        if !scripted {
+            let view: string = pack_view(tab, cursor, acct_cur, rec_cur, act_off, deploy_tab, modal, modal_cur, focus, probing, syncing, dirty, created, updated, skipped, failed);
+            let frame: string = screen(&locale, path, &raw, &view, &filter, &query, &draft, &events, &toast, &verify, &v4, &v6, &v4err, &v6err, &last_sync);
+            stdio_write(io, &frame);
+            return 0;
+        }
+    }
+    if tty == 1 {
+        let began: Result<unit, string> = term_begin(io);
+        match move began {
+            Ok(_) => {}
+            Err(msg: string) => {
+                write_err_line(io, &msg);
+                return 1;
+            }
+        }
+    }
+    while true {
+                let pc: int64 = provider_count(&raw);
+                if pc <= 0 {
+                    acct_cur = 0;
+                } else {
+                    if acct_cur >= pc {
+                        acct_cur = pc - 1;
+                    }
+                    if acct_cur < 0 {
+                        acct_cur = 0;
+                    }
+                }
+                let ec: int64 = entry_count(&raw);
+                if ec <= 0 {
+                    rec_cur = 0;
+                } else {
+                    if rec_cur >= ec {
+                        rec_cur = ec - 1;
+                    }
+                    if rec_cur < 0 {
+                        rec_cur = 0;
+                    }
+                }
+                show(io, &locale, path, &raw, &filter, &query, &draft, &events, &toast, &verify, &v4, &v6, &v4err, &v6err, &last_sync, tab, cursor, acct_cur, rec_cur, act_off, deploy_tab, modal, modal_cur, focus, probing, syncing, dirty, created, updated, skipped, failed);
+                if scripted {
+                    if eq(&keys, &"") {
+                        if tty == 1 {
+                            let _endk: Result<unit, string> = term_end(io);
+                        }
+                        return 0;
+                    }
+                }
+                let mut key: string = "";
+                let mut key_err: string = "";
+                if scripted {
+                    let packed: string = script_key(&keys);
+                    key = before_tab(&packed);
+                    keys = after_tab(&packed);
+                } else {
+                    let keyr: Result<string, string> = term_key(io);
+                    match move keyr {
+                        Ok(got: string) => {
+                            key = move got;
+                        }
+                        Err(err: string) => {
+                            key_err = move err;
+                        }
+                    }
+                }
+                if eq(&key_err, &"") {
+                        if !eq(&key, &"resize") {
+                            if modal != 0 {
+                                if eq(&key, &"esc") {
+                                    modal = 0;
+                                    query = "";
+                                    draft = "{}";
+                                    focus = 0;
+                                    edit_at = missing_index();
+                                } else {
+                                    if modal == 1 {
+                                        if eq(&key, &"up") {
+                                            modal_cur = (modal_cur + 11) % 12;
+                                        }
+                                        if eq(&key, &"k") {
+                                            modal_cur = (modal_cur + 11) % 12;
+                                        }
+                                        if eq(&key, &"down") {
+                                            modal_cur = (modal_cur + 1) % 12;
+                                        }
+                                        if eq(&key, &"j") {
+                                            modal_cur = (modal_cur + 1) % 12;
+                                        }
+                                        if eq(&key, &"enter") {
+                                            locale = locale_code(modal_cur);
+                                            let none: int64 = missing_index();
+                                            raw = render_config(&raw, &locale, none, none, &"", none, none, &"", none, false);
+                                            dirty = 1;
+                                            let name: string = locale_name(modal_cur);
+                                            toast = fill1(&tr(&locale, &"toast.lang_changed"), &name);
+                                            modal = 0;
+                                        }
+                                    } else {
+                                        if modal == 2 {
+                                            let hits: int64 = catalog_hits(&query);
+                                            if eq(&key, &"up") {
+                                                if modal_cur > 0 {
+                                                    modal_cur = modal_cur - 1;
+                                                }
+                                            }
+                                            if eq(&key, &"down") {
+                                                if hits > 0 {
+                                                    if modal_cur < hits - 1 {
+                                                        modal_cur = modal_cur + 1;
+                                                    }
+                                                }
+                                            }
+                                            if eq(&key, &"enter") {
+                                                let idx: int64 = catalog_hit(&query, modal_cur);
+                                                if idx >= 0 {
+                                                    let kind: string = provider_id(idx);
+                                                    draft = draft_new_account(&kind);
+                                                    modal = 3;
+                                                    focus = 0;
+                                                    edit_at = missing_index();
+                                                    query = "";
+                                                }
+                                            }
+                                            if eq(&key, &"backspace") {
+                                                query = drop_last_char(&query);
+                                                modal_cur = 0;
+                                            }
+                                            if eq(&key, &"delete") {
+                                                query = drop_last_char(&query);
+                                                modal_cur = 0;
+                                            }
+                                            if !is_named(&key) {
+                                                query = str_concat(&query, &key);
+                                                modal_cur = 0;
+                                            }
+                                        } else {
+                                            let flen: int64 = form_len(&draft, modal);
+                                            if eq(&key, &"tab") {
+                                                focus = (focus + 1) % flen;
+                                            }
+                                            if eq(&key, &"down") {
+                                                focus = (focus + 1) % flen;
+                                            }
+                                            if eq(&key, &"shift+tab") {
+                                                focus = (focus + flen - 1) % flen;
+                                            }
+                                            if eq(&key, &"up") {
+                                                focus = (focus + flen - 1) % flen;
+                                            }
+                                            if eq(&key, &"enter") {
+                                                if modal == 3 {
+                                                    let saved: Result<string, string> = submit_account(&locale, &raw, &draft, edit_at);
+                                                    match move saved {
+                                                        Ok(next: string) => {
+                                                            let idn: string = draft_get(&draft, &"__id__");
+                                                            raw = move next;
+                                                            dirty = 1;
+                                                            tab = 1;
+                                                            modal = 0;
+                                                            let at: int64 = provider_index(&raw, &idn);
+                                                            if at >= 0 {
+                                                                acct_cur = at;
+                                                            }
+                                                            toast = fill1(&tr(&locale, &"toast.verifying"), &idn);
+                                                            show(io, &locale, path, &raw, &filter, &query, &draft, &events, &toast, &verify, &v4, &v6, &v4err, &v6err, &last_sync, tab, cursor, acct_cur, rec_cur, act_off, deploy_tab, modal, modal_cur, focus, probing, syncing, dirty, created, updated, skipped, failed);
+                                                            if at >= 0 {
+                                                                let checked: Result<string, string> = provider_verify(net, env, clock, &raw, at);
+                                                                match move checked {
+                                                                    Ok(_) => {
+                                                                        verify = verify_put(&verify, &idn, &"OK");
+                                                                        toast = fill1(&tr(&locale, &"toast.acct_staged"), &idn);
+                                                                    }
+                                                                    Err(msg: string) => {
+                                                                        verify = verify_put(&verify, &idn, &msg);
+                                                                        toast = fill2(&tr(&locale, &"toast.verify_fail"), &idn, &msg);
+                                                                    }
+                                                                }
+                                                            }
+                                                            draft = "{}";
+                                                            edit_at = missing_index();
+                                                        }
+                                                        Err(msg: string) => {
+                                                            draft = draft_set(&draft, &"__err__", &msg);
+                                                        }
+                                                    }
+                                                } else {
+                                                    let saved2: Result<string, string> = submit_record(&locale, &raw, &draft, edit_at);
+                                                    match move saved2 {
+                                                        Ok(next2: string) => {
+                                                            let named: string = draft_get(&draft, &"name");
+                                                            let was_new: bool = edit_at < 0;
+                                                            raw = move next2;
+                                                            dirty = 1;
+                                                            tab = 2;
+                                                            modal = 0;
+                                                            if was_new {
+                                                                let nrec: int64 = entry_count(&raw);
+                                                                if nrec > 0 {
+                                                                    rec_cur = nrec - 1;
+                                                                }
+                                                            }
+                                                            toast = fill1(&tr(&locale, &"toast.rec_staged"), &named);
+                                                            draft = "{}";
+                                                            edit_at = missing_index();
+                                                        }
+                                                        Err(msg2: string) => {
+                                                            draft = draft_set(&draft, &"__err__", &msg2);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            let typed: string = form_key(&draft, modal, focus);
+                                            if eq(&key, &"backspace") {
+                                                if !eq(&typed, &"") {
+                                                    let cur: string = draft_get(&draft, &typed);
+                                                    let nextc: string = drop_last_char(&cur);
+                                                    draft = draft_set(&draft, &typed, &nextc);
+                                                    draft = draft_set(&draft, &"__err__", &"");
+                                                }
+                                            }
+                                            if eq(&key, &"delete") {
+                                                if !eq(&typed, &"") {
+                                                    let cur2: string = draft_get(&draft, &typed);
+                                                    let nextc2: string = drop_last_char(&cur2);
+                                                    draft = draft_set(&draft, &typed, &nextc2);
+                                                    draft = draft_set(&draft, &"__err__", &"");
+                                                }
+                                            }
+                                            if !is_named(&key) {
+                                                if !eq(&typed, &"") {
+                                                    let cur3: string = draft_get(&draft, &typed);
+                                                    let nextc3: string = str_concat(&cur3, &key);
+                                                    draft = draft_set(&draft, &typed, &nextc3);
+                                                    draft = draft_set(&draft, &"__err__", &"");
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                let mut op: string = "";
+                                if eq(&key, &"q") {
+                                    let _end: Result<unit, string> = term_end(io);
+                                    return 0;
+                                }
+                                if eq(&key, &"ctrl+c") {
+                                    let _end2: Result<unit, string> = term_end(io);
+                                    return 0;
+                                }
+                                if eq(&key, &"1") { tab = 0; }
+                                if eq(&key, &"2") { tab = 1; }
+                                if eq(&key, &"3") { tab = 2; }
+                                if eq(&key, &"4") { tab = 3; }
+                                if eq(&key, &"5") { tab = 4; }
+                                if eq(&key, &"right") { tab = (tab + 1) % 5; }
+                                if eq(&key, &"l") { tab = (tab + 1) % 5; }
+                                if eq(&key, &"tab") { tab = (tab + 1) % 5; }
+                                if eq(&key, &"left") { tab = (tab + 4) % 5; }
+                                if eq(&key, &"h") { tab = (tab + 4) % 5; }
+                                if eq(&key, &"shift+tab") { tab = (tab + 4) % 5; }
+                                if eq(&key, &"up") {
+                                    if tab == 0 { cursor = (cursor + 6) % 7; }
+                                    if tab == 1 { if acct_cur > 0 { acct_cur = acct_cur - 1; } }
+                                    if tab == 2 { if rec_cur > 0 { rec_cur = rec_cur - 1; } }
+                                    if tab == 3 { if act_off > 0 { act_off = act_off - 1; } }
+                                    if tab == 4 { deploy_tab = (deploy_tab + 3) % 4; }
+                                }
+                                if eq(&key, &"k") {
+                                    if tab == 0 { cursor = (cursor + 6) % 7; }
+                                    if tab == 1 { if acct_cur > 0 { acct_cur = acct_cur - 1; } }
+                                    if tab == 2 { if rec_cur > 0 { rec_cur = rec_cur - 1; } }
+                                    if tab == 3 { if act_off > 0 { act_off = act_off - 1; } }
+                                    if tab == 4 { deploy_tab = (deploy_tab + 3) % 4; }
+                                }
+                                if eq(&key, &"down") {
+                                    if tab == 0 { cursor = (cursor + 1) % 7; }
+                                    if tab == 1 { if acct_cur < provider_count(&raw) - 1 { acct_cur = acct_cur + 1; } }
+                                    if tab == 2 { if rec_cur < entry_count(&raw) - 1 { rec_cur = rec_cur + 1; } }
+                                    if tab == 3 {
+                                        let kept: int64 = kept_count(&events, &filter);
+                                        if kept > 0 { if act_off < kept - 1 { act_off = act_off + 1; } }
+                                    }
+                                    if tab == 4 { deploy_tab = (deploy_tab + 1) % 4; }
+                                }
+                                if eq(&key, &"j") {
+                                    if tab == 0 { cursor = (cursor + 1) % 7; }
+                                    if tab == 1 { if acct_cur < provider_count(&raw) - 1 { acct_cur = acct_cur + 1; } }
+                                    if tab == 2 { if rec_cur < entry_count(&raw) - 1 { rec_cur = rec_cur + 1; } }
+                                    if tab == 3 {
+                                        let kept2: int64 = kept_count(&events, &filter);
+                                        if kept2 > 0 { if act_off < kept2 - 1 { act_off = act_off + 1; } }
+                                    }
+                                    if tab == 4 { deploy_tab = (deploy_tab + 1) % 4; }
+                                }
+                                if eq(&key, &"L") {
+                                    modal = 1;
+                                    modal_cur = locale_index(&locale);
+                                }
+                                if eq(&key, &"g") {
+                                    modal = 1;
+                                    modal_cur = locale_index(&locale);
+                                }
+                                if eq(&key, &"p") { op = "probe"; }
+                                if eq(&key, &"s") { op = "sync"; }
+                                if eq(&key, &"d") { op = "dry"; }
+                                if eq(&key, &"w") { op = "save"; }
+                                if eq(&key, &"a") {
+                                    if tab == 2 {
+                                        if provider_count(&raw) <= 0 {
+                                            toast = tr(&locale, &"toast.need_acct");
+                                        } else {
+                                            let pid: string = provider_field(&raw, 0, &"id");
+                                            draft = draft_new_record(&pid);
+                                            modal = 4;
+                                            focus = 0;
+                                            edit_at = missing_index();
+                                        }
+                                    } else {
+                                        if tab == 0 {
+                                            modal = 2;
+                                            query = "";
+                                            modal_cur = 0;
+                                        }
+                                        if tab == 1 {
+                                            modal = 2;
+                                            query = "";
+                                            modal_cur = 0;
+                                        }
+                                    }
+                                }
+                                if eq(&key, &"r") {
+                                    if tab == 0 {
+                                        if provider_count(&raw) <= 0 {
+                                            toast = tr(&locale, &"toast.need_acct");
+                                        } else {
+                                            let pid2: string = provider_field(&raw, 0, &"id");
+                                            draft = draft_new_record(&pid2);
+                                            modal = 4;
+                                            focus = 0;
+                                            edit_at = missing_index();
+                                        }
+                                    }
+                                }
+                                if eq(&key, &"e") {
+                                    if tab == 1 {
+                                        if acct_cur < provider_count(&raw) {
+                                            draft = draft_edit_account(&raw, acct_cur);
+                                            draft = draft_set(&draft, &"__edit__", &"1");
+                                            modal = 3;
+                                            focus = 0;
+                                            edit_at = acct_cur;
+                                        }
+                                    }
+                                    if tab == 2 {
+                                        if rec_cur < entry_count(&raw) {
+                                            draft = draft_edit_record(&raw, rec_cur);
+                                            draft = draft_set(&draft, &"__edit__", &"1");
+                                            modal = 4;
+                                            focus = 0;
+                                            edit_at = rec_cur;
+                                        }
+                                    }
+                                    if tab == 4 { op = "export"; }
+                                }
+                                if eq(&key, &"v") {
+                                    if tab == 1 { op = "verify"; }
+                                }
+                                if eq(&key, &" ") {
+                                    if tab == 2 {
+                                        if rec_cur < entry_count(&raw) {
+                                            let none3: int64 = missing_index();
+                                            let name3: string = entry_field(&raw, rec_cur, &"name");
+                                            raw = render_config(&raw, &"", none3, none3, &"", none3, none3, &"", rec_cur, false);
+                                            dirty = 1;
+                                            let mut on: string = "true";
+                                            if !entry_enabled(&raw, rec_cur) {
+                                                on = "false";
+                                            }
+                                            toast = fill2(&tr(&locale, &"toast.toggled"), &name3, &on);
+                                        }
+                                    }
+                                }
+                                if eq(&key, &"x") {
+                                    if tab == 1 {
+                                        if acct_cur < provider_count(&raw) {
+                                            let removed: string = provider_field(&raw, acct_cur, &"id");
+                                            let none4: int64 = missing_index();
+                                            raw = render_config(&raw, &"", acct_cur, none4, &"", none4, none4, &"", none4, false);
+                                            dirty = 1;
+                                            toast = fill1(&tr(&locale, &"toast.rm_acct"), &removed);
+                                        }
+                                    } else {
+                                        if tab == 2 {
+                                            if rec_cur < entry_count(&raw) {
+                                                let removed2: string = entry_field(&raw, rec_cur, &"name");
+                                                let none5: int64 = missing_index();
+                                                raw = render_config(&raw, &"", none5, none5, &"", rec_cur, none5, &"", none5, false);
+                                                dirty = 1;
+                                                toast = fill1(&tr(&locale, &"toast.rm_rec"), &removed2);
+                                            }
+                                        }
+                                    }
+                                }
+                                if eq(&key, &"f") {
+                                    if tab == 3 {
+                                        if eq(&filter, &"all") {
+                                            filter = "changed";
+                                        } else {
+                                            if eq(&filter, &"changed") {
+                                                filter = "errors";
+                                            } else {
+                                                filter = "all";
+                                            }
+                                        }
+                                        act_off = 0;
+                                    }
+                                }
+                                if eq(&key, &"c") {
+                                    if tab == 3 {
+                                        events = "";
+                                        act_off = 0;
+                                        toast = tr(&locale, &"toast.cleared");
+                                    }
+                                }
+                                if eq(&key, &"enter") {
+                                    if tab == 0 {
+                                        if cursor == 0 { op = "sync"; }
+                                        if cursor == 1 { op = "dry"; }
+                                        if cursor == 2 { op = "probe"; }
+                                        if cursor == 3 {
+                                            modal = 2;
+                                            query = "";
+                                            modal_cur = 0;
+                                        }
+                                        if cursor == 4 {
+                                            if provider_count(&raw) <= 0 {
+                                                toast = tr(&locale, &"toast.need_acct");
+                                            } else {
+                                                let pid3: string = provider_field(&raw, 0, &"id");
+                                                draft = draft_new_record(&pid3);
+                                                modal = 4;
+                                                focus = 0;
+                                                edit_at = missing_index();
+                                            }
+                                        }
+                                        if cursor == 5 {
+                                            modal = 1;
+                                            modal_cur = locale_index(&locale);
+                                        }
+                                        if cursor == 6 { op = "save"; }
+                                    }
+                                    if tab == 1 {
+                                        if provider_count(&raw) <= 0 {
+                                            modal = 2;
+                                            query = "";
+                                            modal_cur = 0;
+                                        } else {
+                                            draft = draft_edit_account(&raw, acct_cur);
+                                            draft = draft_set(&draft, &"__edit__", &"1");
+                                            modal = 3;
+                                            focus = 0;
+                                            edit_at = acct_cur;
+                                        }
+                                    }
+                                    if tab == 2 {
+                                        if entry_count(&raw) <= 0 {
+                                            if provider_count(&raw) <= 0 {
+                                                toast = tr(&locale, &"toast.need_acct");
+                                            } else {
+                                                let pid4: string = provider_field(&raw, 0, &"id");
+                                                draft = draft_new_record(&pid4);
+                                                modal = 4;
+                                                focus = 0;
+                                                edit_at = missing_index();
+                                            }
+                                        } else {
+                                            draft = draft_edit_record(&raw, rec_cur);
+                                            draft = draft_set(&draft, &"__edit__", &"1");
+                                            modal = 4;
+                                            focus = 0;
+                                            edit_at = rec_cur;
+                                        }
+                                    }
+                                    if tab == 4 { op = "export"; }
+                                }
+                                if eq(&op, &"probe") {
+                                    probing = 1;
+                                    toast = tr(&locale, &"toast.probing");
+                                    show(io, &locale, path, &raw, &filter, &query, &draft, &events, &toast, &verify, &v4, &v6, &v4err, &v6err, &last_sync, tab, cursor, acct_cur, rec_cur, act_off, deploy_tab, modal, modal_cur, focus, probing, syncing, dirty, created, updated, skipped, failed);
+                                    let got4: Result<string, string> = public_ip(net, false);
+                                    match move got4 {
+                                        Ok(ip: string) => { v4 = move ip; v4err = ""; }
+                                        Err(msg: string) => { v4 = ""; v4err = move msg; }
+                                    }
+                                    let got6: Result<string, string> = public_ip(net, true);
+                                    match move got6 {
+                                        Ok(ip6: string) => { v6 = move ip6; v6err = ""; }
+                                        Err(msg6: string) => { v6 = ""; v6err = move msg6; }
+                                    }
+                                    probing = 0;
+                                }
+                                if eq(&op, &"sync") {
+                                    syncing = 1;
+                                    toast = tr(&locale, &"toast.syncing");
+                                    show(io, &locale, path, &raw, &filter, &query, &draft, &events, &toast, &verify, &v4, &v6, &v4err, &v6err, &last_sync, tab, cursor, acct_cur, rec_cur, act_off, deploy_tab, modal, modal_cur, focus, probing, syncing, dirty, created, updated, skipped, failed);
+                                    let mut only: string = "";
+                                    if tab == 2 {
+                                        if rec_cur < entry_count(&raw) {
+                                            only = entry_field(&raw, rec_cur, &"id");
+                                        }
+                                    }
+                                    let ran: Result<string, string> = sync_lines(env, net, clock, &raw, false, &only);
+                                    match move ran {
+                                        Ok(blob: string) => {
+                                            created = num_of(&meta_at(&blob, 1));
+                                            updated = num_of(&meta_at(&blob, 2));
+                                            skipped = num_of(&meta_at(&blob, 3));
+                                            failed = num_of(&meta_at(&blob, 4));
+                                            let nv4: string = meta_at(&blob, 5);
+                                            let nv6: string = meta_at(&blob, 6);
+                                            if !eq(&nv4, &"") { v4 = nv4; v4err = ""; }
+                                            if !eq(&nv6, &"") { v6 = nv6; v6err = ""; }
+                                            events = merge_events(&events, &blob);
+                                            last_sync = hms(clock);
+                                            toast = fill4(&tr(&locale, &"toast.sync_done"), &int_to_string(created), &int_to_string(updated), &int_to_string(skipped), &int_to_string(failed));
+                                        }
+                                        Err(msg: string) => { toast = move msg; }
+                                    }
+                                    syncing = 0;
+                                }
+                                if eq(&op, &"dry") {
+                                    syncing = 1;
+                                    toast = tr(&locale, &"toast.dryrunning");
+                                    show(io, &locale, path, &raw, &filter, &query, &draft, &events, &toast, &verify, &v4, &v6, &v4err, &v6err, &last_sync, tab, cursor, acct_cur, rec_cur, act_off, deploy_tab, modal, modal_cur, focus, probing, syncing, dirty, created, updated, skipped, failed);
+                                    let mut only2: string = "";
+                                    if tab == 2 {
+                                        if rec_cur < entry_count(&raw) {
+                                            only2 = entry_field(&raw, rec_cur, &"id");
+                                        }
+                                    }
+                                    let ran2: Result<string, string> = sync_lines(env, net, clock, &raw, true, &only2);
+                                    match move ran2 {
+                                        Ok(blob2: string) => {
+                                            created = num_of(&meta_at(&blob2, 1));
+                                            updated = num_of(&meta_at(&blob2, 2));
+                                            skipped = num_of(&meta_at(&blob2, 3));
+                                            failed = num_of(&meta_at(&blob2, 4));
+                                            let dv4: string = meta_at(&blob2, 5);
+                                            let dv6: string = meta_at(&blob2, 6);
+                                            if !eq(&dv4, &"") { v4 = dv4; v4err = ""; }
+                                            if !eq(&dv6, &"") { v6 = dv6; v6err = ""; }
+                                            events = merge_events(&events, &blob2);
+                                            last_sync = hms(clock);
+                                            let mark: string = tr(&locale, &"status.dryrun_tag");
+                                            last_sync = str_concat(&last_sync, &" ");
+                                            last_sync = str_concat(&last_sync, &mark);
+                                            toast = fill4(&tr(&locale, &"toast.dry_done"), &int_to_string(created), &int_to_string(updated), &int_to_string(skipped), &int_to_string(failed));
+                                        }
+                                        Err(msg: string) => { toast = move msg; }
+                                    }
+                                    syncing = 0;
+                                }
+                                if eq(&op, &"save") {
+                                    let wrote: Result<unit, string> = fs_write(fs, path, &raw);
+                                    match move wrote {
+                                        Ok(_) => {
+                                            dirty = 0;
+                                            toast = fill1(&tr(&locale, &"toast.saved"), path);
+                                        }
+                                        Err(msg: string) => {
+                                            toast = fill1(&tr(&locale, &"toast.save_fail"), &msg);
+                                        }
+                                    }
+                                }
+                                if eq(&op, &"export") {
+                                    if deploy_tab == 0 {
+                                        let wrote2: Result<unit, string> = fs_write(fs, path, &raw);
+                                        match move wrote2 {
+                                            Ok(_) => {
+                                                dirty = 0;
+                                                toast = fill1(&tr(&locale, &"toast.saved"), path);
+                                            }
+                                            Err(msg: string) => {
+                                                toast = fill1(&tr(&locale, &"toast.save_fail"), &msg);
+                                            }
+                                        }
+                                    } else {
+                                        let interval: string = setting_string(&raw, &"interval");
+                                        let mut target: string = "";
+                                        let mut body: string = "";
+                                        if deploy_tab == 1 {
+                                            target = "ddns.service";
+                                            body = unit_service(path);
+                                        }
+                                        if deploy_tab == 2 {
+                                            target = "ddns.cron";
+                                            body = cron_line(path);
+                                        }
+                                        if deploy_tab == 3 {
+                                            target = "compose.yaml";
+                                            body = compose_text(path, &interval);
+                                        }
+                                        let wrote3: Result<unit, string> = fs_write(fs, &target, &body);
+                                        match move wrote3 {
+                                            Ok(_) => {
+                                                if deploy_tab == 1 {
+                                                    let timer: string = unit_timer(&interval);
+                                                    let wrote4: Result<unit, string> = fs_write(fs, &"ddns.timer", &timer);
+                                                    match move wrote4 {
+                                                        Ok(_) => {
+                                                            toast = fill1(&tr(&locale, &"toast.exported"), &"ddns.service + ddns.timer");
+                                                        }
+                                                        Err(msg: string) => {
+                                                            toast = fill1(&tr(&locale, &"toast.export_fail"), &msg);
+                                                        }
+                                                    }
+                                                } else {
+                                                    toast = fill1(&tr(&locale, &"toast.exported"), &target);
+                                                }
+                                            }
+                                            Err(msg: string) => {
+                                                toast = fill1(&tr(&locale, &"toast.export_fail"), &msg);
+                                            }
+                                        }
+                                    }
+                                }
+                                if eq(&op, &"verify") {
+                                    if acct_cur < provider_count(&raw) {
+                                        let idv: string = provider_field(&raw, acct_cur, &"id");
+                                        toast = fill1(&tr(&locale, &"toast.verifying"), &idv);
+                                        show(io, &locale, path, &raw, &filter, &query, &draft, &events, &toast, &verify, &v4, &v6, &v4err, &v6err, &last_sync, tab, cursor, acct_cur, rec_cur, act_off, deploy_tab, modal, modal_cur, focus, probing, syncing, dirty, created, updated, skipped, failed);
+                                        let checked2: Result<string, string> = provider_verify(net, env, clock, &raw, acct_cur);
+                                        match move checked2 {
+                                            Ok(_) => {
+                                                verify = verify_put(&verify, &idv, &"OK");
+                                                toast = fill1(&tr(&locale, &"toast.verify_ok"), &idv);
+                                            }
+                                            Err(msg: string) => {
+                                                verify = verify_put(&verify, &idv, &msg);
+                                                toast = fill2(&tr(&locale, &"toast.verify_fail"), &idv, &msg);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                } else {
+                    let _end3: Result<unit, string> = term_end(io);
+                    write_err_line(io, &key_err);
+                    return 1;
+                }
+            }
+            return 0;
+}

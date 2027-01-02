@@ -1,0 +1,56 @@
+use "text.bur";
+
+pub fn unit_service(path: &string) -> string effect() {
+    let mut out: string = "[Unit]\nDescription=Multi-Provider DDNS Sync\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=oneshot\nExecStart=/opt/ddns/ddns run -c ";
+    out = str_concat(&out, path);
+    out = str_concat(&out, &"\nWorkingDirectory=/opt/ddns\nNoNewPrivileges=true\nProtectSystem=strict\nProtectHome=read-only\nPrivateTmp=true\nReadOnlyPaths=");
+    out = str_concat(&out, path);
+    out = str_concat(&out, &"\n\n[Install]\nWantedBy=multi-user.target\n");
+    return out;
+}
+
+pub fn unit_timer(interval: &string) -> string effect() {
+    let mut every: string = str_trim(interval);
+    if eq(&every, &"") {
+        every = "5min";
+    }
+    let mut out: string = "[Unit]\nDescription=Run DDNS sync periodically\n\n[Timer]\nOnBootSec=1min\nOnUnitActiveSec=";
+    out = str_concat(&out, &every);
+    out = str_concat(&out, &"\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n");
+    return out;
+}
+
+pub fn cron_line(path: &string) -> string effect() {
+    let mut out: string = "*/5 * * * * /opt/ddns/ddns run -c ";
+    out = str_concat(&out, path);
+    out = str_concat(&out, &" >/var/log/ddns.log 2>&1\n");
+    return out;
+}
+
+pub fn compose_text(path: &string, interval: &string) -> string effect() {
+    let mut every: string = str_trim(interval);
+    if eq(&every, &"") {
+        every = "5m";
+    }
+    let mut out: string = "services:\n  ddns:\n    image: ghcr.io/omnidirect-org/dnsyn:latest\n    container_name: ddns\n    restart: unless-stopped\n    command: [\"daemon\", \"-c\", \"/config/config.json\", \"--interval\", \"";
+    out = str_concat(&out, &every);
+    out = str_concat(&out, &"\"]\n    volumes:\n      - ");
+    out = str_concat(&out, path);
+    out = str_concat(&out, &":/config/config.json:ro\n");
+    return out;
+}
+
+pub fn deploy_text(which: int64, path: &string, interval: &string) -> string effect() {
+    if which == 1 {
+        let svc: string = unit_service(path);
+        let tmr: string = unit_timer(interval);
+        return str_concat(&svc, &tmr);
+    }
+    if which == 2 {
+        return cron_line(path);
+    }
+    if which == 3 {
+        return compose_text(path, interval);
+    }
+    return str_concat(path, &"");
+}

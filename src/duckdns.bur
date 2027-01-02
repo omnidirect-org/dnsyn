@@ -1,0 +1,59 @@
+use "text.bur";
+use "http.bur";
+use "config.bur";
+use "wire.bur";
+
+pub fn duckdns_update(net: &Net, env: &Env, raw: &string, pi: int64, ei: int64, typ: &string, ip: &string, dry: bool) -> Result<string, string> effect(net, env, trap) {
+    let token_raw: string = cred_field(raw, pi, &"token");
+    let token_res: Result<string, string> = resolve_secret(env, &token_raw);
+    match move token_res {
+        Ok(token: string) => {
+            if eq(&token, &"") {
+                return Err("duckdns token is required");
+            }
+            let domain: string = entry_field(raw, ei, &"name");
+            let sub: string = duck_sub(&domain);
+            if dry {
+                return Ok(outcome(&"updated", &"", ip, true));
+            }
+            let endpoint: string = cred_field(raw, pi, &"endpoint");
+            let mut base: string = "https://www.duckdns.org/update";
+            if !eq(&endpoint, &"") {
+                base = str_concat(&endpoint, &"");
+            }
+            let enc_sub: string = url_encode(&sub);
+            let enc_token: string = url_encode(&token);
+            let enc_ip: string = url_encode(ip);
+            let mut q: string = str_concat(&"?domains=", &enc_sub);
+            q = str_concat(&q, &"&token=");
+            q = str_concat(&q, &enc_token);
+            if eq(typ, &"AAAA") {
+                q = str_concat(&q, &"&ipv6=");
+            } else {
+                q = str_concat(&q, &"&ip=");
+            }
+            q = str_concat(&q, &enc_ip);
+            let url: string = str_concat(&base, &q);
+            let got: Result<string, string> = http_exchange(net, &"GET", &url, &"", &"");
+            match move got {
+                Ok(packed: string) => {
+                    let status: int64 = packed_status(&packed);
+                    let text: string = packed_body(&packed);
+                    let trimmed: string = str_trim(&text);
+                    if status == 200 {
+                        if has_prefix(&trimmed, &"OK") {
+                            return Ok(outcome(&"updated", &"", ip, false));
+                        }
+                    }
+                    return Err("duckdns response was not OK");
+                }
+                Err(msg: string) => {
+                    return Err(move msg);
+                }
+            }
+        }
+        Err(msg: string) => {
+            return Err(move msg);
+        }
+    }
+}

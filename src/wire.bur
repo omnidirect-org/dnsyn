@@ -1,0 +1,318 @@
+use "text.bur";
+use "http.bur";
+use "config.bur";
+
+pub fn quote_json(s: &string) -> string effect() {
+    let escaped: string = json_escape(s);
+    let open: string = str_concat(&"\"", &escaped);
+    return str_concat(&open, &"\"");
+}
+
+pub fn outcome(action: &string, old: &string, new_ip: &string, dry: bool) -> string effect() {
+    let mut msg: string = "";
+    if eq(action, &"created") {
+        let tail: string = str_concat(&"created → ", new_ip);
+        msg = move tail;
+    } else {
+        if eq(action, &"updated") {
+            if eq(old, &"") {
+                msg = str_concat(&"updated → ", new_ip);
+            } else {
+                let mid: string = str_concat(&"updated ", old);
+                let mid2: string = str_concat(&mid, &" → ");
+                msg = str_concat(&mid2, new_ip);
+            }
+        } else {
+            msg = "skipped (no change)";
+        }
+    }
+    if dry {
+        if !eq(action, &"skipped") {
+            msg = str_concat(&msg, &" (dry-run)");
+        }
+    }
+    let a: string = str_concat(action, &"\t");
+    let b: string = str_concat(&a, old);
+    let c: string = str_concat(&b, &"\t");
+    let d: string = str_concat(&c, new_ip);
+    let e: string = str_concat(&d, &"\t");
+    return str_concat(&e, &msg);
+}
+
+pub fn outcome_action(packed: &string) -> string effect(trap) {
+    return tab_field(packed, 0);
+}
+
+pub fn outcome_old(packed: &string) -> string effect(trap) {
+    return tab_field(packed, 1);
+}
+
+pub fn outcome_new(packed: &string) -> string effect(trap) {
+    return tab_field(packed, 2);
+}
+
+pub fn outcome_message(packed: &string) -> string effect(trap) {
+    return tab_field(packed, 3);
+}
+
+pub fn tab_field(packed: &string, index: int64) -> string effect(trap) {
+    let parts: List<string> = str_split(packed, &"\t");
+    let got: Option<string> = list_clone_at(&parts, index);
+    match move got {
+        Some(s: string) => {
+            return s;
+        }
+        None => {
+            return "";
+        }
+    }
+}
+
+pub fn packed_status(packed: &string) -> int64 effect(trap) {
+    let at: Option<int64> = str_find(packed, &"\n");
+    match move at {
+        Some(i: int64) => {
+            let head: string = str_slice(packed, 0, i);
+            let parsed: Option<int64> = string_to_int(&head);
+            match move parsed {
+                Some(n: int64) => {
+                    return n;
+                }
+                None => {
+                    return 0;
+                }
+            }
+        }
+        None => {
+            return 0;
+        }
+    }
+}
+
+pub fn packed_body(packed: &string) -> string effect(trap) {
+    let at: Option<int64> = str_find(packed, &"\n");
+    match move at {
+        Some(i: int64) => {
+            let n: int64 = len(packed);
+            let from: int64 = i + 1;
+            if from > n {
+                return "";
+            }
+            return str_slice(packed, from, n);
+        }
+        None => {
+            return "";
+        }
+    }
+}
+
+pub fn http_ok_body(packed: &string, what: &string) -> Result<string, string> effect(trap) {
+    let status: int64 = packed_status(packed);
+    let body: string = packed_body(packed);
+    if status >= 200 {
+        if status < 300 {
+            return Ok(move body);
+        }
+    }
+    let code: string = int_to_string(status);
+    let mid: string = str_concat(what, &" HTTP ");
+    let mid2: string = str_concat(&mid, &code);
+    let mid3: string = str_concat(&mid2, &": ");
+    let short: string = clip(&body, 240);
+    let msg: string = str_concat(&mid3, &short);
+    return Err(move msg);
+}
+
+pub fn clip(s: &string, max: int64) -> string effect(trap) {
+    let t: string = str_trim(s);
+    let n: int64 = len(&t);
+    if n > max {
+        let head: string = str_slice(&t, 0, max);
+        return str_concat(&head, &"...");
+    }
+    return t;
+}
+
+pub fn cred(env: &Env, raw: &string, pi: int64, key: &string) -> Result<string, string> effect(env, trap) {
+    let raw_value: string = cred_field(raw, pi, key);
+    return resolve_secret(env, &raw_value);
+}
+
+pub fn must_cred(env: &Env, raw: &string, pi: int64, key: &string) -> Result<string, string> effect(env, trap) {
+    let got: Result<string, string> = cred(env, raw, pi, key);
+    match move got {
+        Ok(v: string) => {
+            let t: string = str_trim(&v);
+            if eq(&t, &"") {
+                let msg: string = str_concat(&"missing required credential ", key);
+                return Err(move msg);
+            }
+            return Ok(move t);
+        }
+        Err(msg: string) => {
+            return Err(move msg);
+        }
+    }
+}
+
+pub fn service_base(env: &Env, raw: &string, pi: int64, default_url: &string) -> Result<string, string> effect(env, trap) {
+    let got: Result<string, string> = cred(env, raw, pi, &"endpoint");
+    match move got {
+        Ok(v: string) => {
+            let t: string = str_trim(&v);
+            if eq(&t, &"") {
+                let owned: string = str_concat(default_url, &"");
+                return Ok(move owned);
+            }
+            let bare: string = trim_slash(&t);
+            return Ok(move bare);
+        }
+        Err(msg: string) => {
+            return Err(move msg);
+        }
+    }
+}
+
+pub fn trim_slash(s: &string) -> string effect(trap) {
+    let mut cur: string = str_concat(s, &"");
+    while has_suffix(&cur, &"/") {
+        cur = strip_suffix(&cur, &"/");
+    }
+    return cur;
+}
+
+pub fn entry_ttl_raw(raw: &string, ei: int64) -> int64 effect(trap) {
+    let s: string = entry_field(raw, ei, &"ttl");
+    if eq(&s, &"") {
+        return 0;
+    }
+    let parsed: Option<int64> = string_to_int(&s);
+    match move parsed {
+        Some(n: int64) => {
+            if n > 0 {
+                return n;
+            }
+            return 0;
+        }
+        None => {
+            return 0;
+        }
+    }
+}
+
+pub fn effective_ttl(raw: &string, ei: int64, fallback: int64) -> int64 effect(trap) {
+    let n: int64 = entry_ttl_raw(raw, ei);
+    if n > 0 {
+        return n;
+    }
+    return fallback;
+}
+
+pub fn flag_true(v: &string) -> bool effect() {
+    let t: string = str_trim(v);
+    let low: string = str_lower(&t);
+    if eq(&low, &"1") {
+        return true;
+    }
+    if eq(&low, &"t") {
+        return true;
+    }
+    if eq(&low, &"true") {
+        return true;
+    }
+    if eq(&low, &"yes") {
+        return true;
+    }
+    if eq(&low, &"y") {
+        return true;
+    }
+    return false;
+}
+
+pub fn eqi(a: &string, b: &string) -> bool effect() {
+    let left: string = str_lower(a);
+    let right: string = str_lower(b);
+    return eq(&left, &right);
+}
+
+pub fn hdr(name: &string, value: &string) -> string effect() {
+    let a: string = str_concat(name, &": ");
+    let b: string = str_concat(&a, value);
+    return str_concat(&b, &"\n");
+}
+
+pub fn json_hdr(auth: &string) -> string effect() {
+    let a: string = str_concat(auth, &"Accept: application/json\n");
+    return a;
+}
+
+pub fn after_mark(s: &string, mark: &string) -> string effect(trap) {
+    let at: Option<int64> = str_find(s, mark);
+    match move at {
+        Some(i: int64) => {
+            let n: int64 = len(s);
+            let m: int64 = len(mark);
+            let from: int64 = i + m;
+            if from > n {
+                return "";
+            }
+            return str_slice(s, from, n);
+        }
+        None => {
+            return "";
+        }
+    }
+}
+
+pub fn until_mark(s: &string, mark: &string) -> string effect(trap) {
+    let at: Option<int64> = str_find(s, mark);
+    match move at {
+        Some(i: int64) => {
+            return str_slice(s, 0, i);
+        }
+        None => {
+            return "";
+        }
+    }
+}
+
+pub fn xml_text(body: &string, tag: &string) -> string effect(trap) {
+    let open: string = str_concat(&"<", tag);
+    let open2: string = str_concat(&open, &">");
+    let rest: string = after_mark(body, &open2);
+    let close: string = str_concat(&"</", tag);
+    let close2: string = str_concat(&close, &">");
+    return until_mark(&rest, &close2);
+}
+
+pub fn first_word(s: &string) -> string effect(trap) {
+    let t: string = str_trim(s);
+    let parts: List<string> = str_split(&t, &" ");
+    let got: Option<string> = list_clone_at(&parts, 0);
+    match move got {
+        Some(w: string) => {
+            let low: string = str_lower(&w);
+            return low;
+        }
+        None => {
+            return "";
+        }
+    }
+}
+
+pub fn amz_stamp(ms: int64) -> string effect() {
+    let rfc: string = format_time_ms(ms);
+    let a: string = str_replace(&rfc, &"-", &"");
+    return str_replace(&a, &":", &"");
+}
+
+pub fn amz_day(stamp: &string) -> string effect(trap) {
+    return str_slice(stamp, 0, 8);
+}
+
+pub fn unix_secs(ms: int64) -> int64 effect(trap) {
+    if ms <= 0 {
+        return 0;
+    }
+    return ms / 1000;
+}

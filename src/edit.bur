@@ -1,0 +1,664 @@
+use "text.bur";
+use "config.bur";
+use "catalog.bur";
+
+fn q(s: &string) -> string effect() {
+    let escaped: string = json_escape(s);
+    let open: string = str_concat(&"\"", &escaped);
+    return str_concat(&open, &"\"");
+}
+
+fn obj_add(out: &string, key: &string, raw_json: &string) -> string effect() {
+    let mut next: string = str_concat(out, &"");
+    if !eq(out, &"{") {
+        next = str_concat(&next, &",");
+    }
+    let named: string = q(key);
+    next = str_concat(&next, &named);
+    next = str_concat(&next, &":");
+    next = str_concat(&next, raw_json);
+    return next;
+}
+
+fn obj_end(out: &string) -> string effect() {
+    return str_concat(out, &"}");
+}
+
+fn arr_add(out: &string, raw_json: &string) -> string effect() {
+    let mut next: string = str_concat(out, &"");
+    if !eq(out, &"[") {
+        next = str_concat(&next, &",");
+    }
+    next = str_concat(&next, raw_json);
+    return next;
+}
+
+fn path_join(base: &string, key: &string) -> string effect() {
+    if eq(base, &"") {
+        return str_concat(key, &"");
+    }
+    let dot: string = str_concat(base, &".");
+    return str_concat(&dot, key);
+}
+
+fn creds_path(i: int64) -> string effect() {
+    let base: string = index_path(&"providers", i);
+    return str_concat(&base, &".creds");
+}
+
+fn options_path(i: int64) -> string effect() {
+    let base: string = index_path(&"entries", i);
+    return str_concat(&base, &".options");
+}
+
+pub fn missing_index() -> int64 effect(trap) {
+    return 0 - 1;
+}
+
+pub fn draft_get(obj: &string, key: &string) -> string effect() {
+    return json_string(obj, key);
+}
+
+pub fn draft_set(obj: &string, key: &string, value: &string) -> string effect(trap) {
+    let root: Option<int64> = json_len(obj, &"");
+    let mut base: string = "{}";
+    match move root {
+        Some(_) => {
+            base = str_concat(obj, &"");
+        }
+        None => {
+            base = "{}";
+        }
+    }
+    let n: int64 = json_count(&base, &"");
+    let mut out: string = "{";
+    let mut found: bool = false;
+    let mut i: int64 = 0;
+    while i < n {
+        let got: Option<string> = json_key(&base, &"", i);
+        match move got {
+            Some(k: string) => {
+                let mut val: string = "";
+                if eq(&k, key) {
+                    found = true;
+                    val = str_concat(value, &"");
+                } else {
+                    val = json_string(&base, &k);
+                }
+                let quoted: string = q(&val);
+                out = obj_add(&out, &k, &quoted);
+            }
+            None => {}
+        }
+        i = i + 1;
+    }
+    if !found {
+        let quoted2: string = q(value);
+        out = obj_add(&out, key, &quoted2);
+    }
+    return obj_end(&out);
+}
+
+fn hex_cont(hex: &string, at: int64) -> bool effect(trap) {
+    let next: int64 = at + 1;
+    let ch: string = str_slice(hex, at, next);
+    if eq(&ch, &"8") {
+        return true;
+    }
+    if eq(&ch, &"9") {
+        return true;
+    }
+    if eq(&ch, &"a") {
+        return true;
+    }
+    if eq(&ch, &"b") {
+        return true;
+    }
+    return false;
+}
+
+pub fn drop_last_char(s: &string) -> string effect(trap) {
+    let hex: string = utf8_hex(s);
+    let n: int64 = len(&hex);
+    if n < 2 {
+        return "";
+    }
+    let mut i: int64 = n - 2;
+    while i > 0 {
+        if hex_cont(&hex, i) {
+            i = i - 2;
+        } else {
+            break;
+        }
+    }
+    let bytes: int64 = i / 2;
+    if bytes <= 0 {
+        return "";
+    }
+    return str_slice(s, 0, bytes);
+}
+
+pub fn cred_slots(kind: &string) -> int64 effect(trap) {
+    let mut n: int64 = 0;
+    while n < 8 {
+        let key: string = cred_form(kind, n);
+        if eq(&key, &"") {
+            return n;
+        }
+        n = n + 1;
+    }
+    return n;
+}
+
+fn object_at(raw: &string, path: &string, mask: bool) -> string effect(trap) {
+    let n: int64 = json_count(raw, path);
+    let mut out: string = "{";
+    let mut i: int64 = 0;
+    while i < n {
+        let got: Option<string> = json_key(raw, path, i);
+        match move got {
+            Some(k: string) => {
+                let child: string = path_join(path, &k);
+                let mut val: string = json_string(raw, &child);
+                if mask {
+                    if !eq(&val, &"") {
+                        val = "***";
+                    }
+                }
+                let quoted: string = q(&val);
+                out = obj_add(&out, &k, &quoted);
+            }
+            None => {}
+        }
+        i = i + 1;
+    }
+    return obj_end(&out);
+}
+
+fn provider_obj(raw: &string, i: int64, mask: bool) -> string effect(trap) {
+    let id: string = provider_field(raw, i, &"id");
+    let kind: string = provider_field(raw, i, &"provider");
+    let path: string = creds_path(i);
+    let creds: string = object_at(raw, &path, mask);
+    let mut out: string = "{";
+    let idq: string = q(&id);
+    out = obj_add(&out, &"id", &idq);
+    let kindq: string = q(&kind);
+    out = obj_add(&out, &"provider", &kindq);
+    out = obj_add(&out, &"creds", &creds);
+    return obj_end(&out);
+}
+
+fn types_array(raw: &string, i: int64) -> string effect(trap) {
+    let tc: int64 = type_count(raw, i);
+    let mut out: string = "[";
+    let mut t: int64 = 0;
+    while t < tc {
+        let tv: string = type_at(raw, i, t);
+        let quoted: string = q(&tv);
+        out = arr_add(&out, &quoted);
+        t = t + 1;
+    }
+    return str_concat(&out, &"]");
+}
+
+fn enabled_now(raw: &string, i: int64, toggle_e: int64) -> bool effect() {
+    let on: bool = entry_enabled(raw, i);
+    if i == toggle_e {
+        if on {
+            return false;
+        }
+        return true;
+    }
+    return on;
+}
+
+fn entry_obj(raw: &string, i: int64, toggle_e: int64) -> string effect(trap) {
+    let id: string = entry_field(raw, i, &"id");
+    let name: string = entry_field(raw, i, &"name");
+    let zone: string = entry_field(raw, i, &"zone");
+    let pid: string = entry_field(raw, i, &"provider_id");
+    let src: string = entry_field(raw, i, &"ip_source");
+    let ttl_s: string = entry_field(raw, i, &"ttl");
+    let types: string = types_array(raw, i);
+    let path: string = options_path(i);
+    let options: string = object_at(raw, &path, false);
+    let mut out: string = "{";
+    let idq: string = q(&id);
+    out = obj_add(&out, &"id", &idq);
+    let nameq: string = q(&name);
+    out = obj_add(&out, &"name", &nameq);
+    if !eq(&zone, &"") {
+        let zoneq: string = q(&zone);
+        out = obj_add(&out, &"zone", &zoneq);
+    }
+    let pidq: string = q(&pid);
+    out = obj_add(&out, &"provider_id", &pidq);
+    out = obj_add(&out, &"types", &types);
+    if !eq(&ttl_s, &"") {
+        if !eq(&ttl_s, &"0") {
+            let parsed: Option<int64> = string_to_int(&ttl_s);
+            match move parsed {
+                Some(n: int64) => {
+                    if n > 0 {
+                        let digits: string = int_to_string(n);
+                        out = obj_add(&out, &"ttl", &digits);
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+    let on: bool = enabled_now(raw, i, toggle_e);
+    if on {
+        out = obj_add(&out, &"enabled", &"true");
+    } else {
+        out = obj_add(&out, &"enabled", &"false");
+    }
+    if !eq(&src, &"") {
+        let srcq: string = q(&src);
+        out = obj_add(&out, &"ip_source", &srcq);
+    }
+    if !eq(&options, &"{}") {
+        out = obj_add(&out, &"options", &options);
+    }
+    return obj_end(&out);
+}
+
+fn settings_json(raw: &string, lang: &string) -> string effect(trap) {
+    let mut interval: string = setting_string(raw, &"interval");
+    if eq(&interval, &"") {
+        interval = "5m";
+    }
+    let mut timeout: string = setting_string(raw, &"timeout");
+    if eq(&timeout, &"") {
+        timeout = "15s";
+    }
+    let mut conc: string = setting_string(raw, &"concurrency");
+    if eq(&conc, &"") {
+        conc = "4";
+    }
+    let mut language: string = setting_string(raw, &"language");
+    if !eq(lang, &"") {
+        language = str_concat(lang, &"");
+    }
+    let mut out: string = "{";
+    let iq: string = q(&interval);
+    out = obj_add(&out, &"interval", &iq);
+    let tq: string = q(&timeout);
+    out = obj_add(&out, &"timeout", &tq);
+    let parsed: Option<int64> = string_to_int(&conc);
+    match move parsed {
+        Some(n: int64) => {
+            let digits: string = int_to_string(n);
+            out = obj_add(&out, &"concurrency", &digits);
+        }
+        None => {
+            let cq: string = q(&conc);
+            out = obj_add(&out, &"concurrency", &cq);
+        }
+    }
+    if !eq(&language, &"") {
+        let lq: string = q(&language);
+        out = obj_add(&out, &"language", &lq);
+    }
+    return obj_end(&out);
+}
+
+fn providers_json(raw: &string, drop_p: int64, put_p: int64, put_json: &string, mask: bool) -> string effect(trap) {
+    let n: int64 = provider_count(raw);
+    let mut out: string = "[";
+    let mut i: int64 = 0;
+    while i < n {
+        if i != drop_p {
+            let mut item: string = "";
+            if i == put_p {
+                if !eq(put_json, &"") {
+                    item = str_concat(put_json, &"");
+                } else {
+                    item = provider_obj(raw, i, mask);
+                }
+            } else {
+                item = provider_obj(raw, i, mask);
+            }
+            out = arr_add(&out, &item);
+        }
+        i = i + 1;
+    }
+    if put_p < 0 {
+        if !eq(put_json, &"") {
+            out = arr_add(&out, put_json);
+        }
+    }
+    return str_concat(&out, &"]");
+}
+
+fn entries_json(raw: &string, drop_e: int64, put_e: int64, put_json: &string, toggle_e: int64) -> string effect(trap) {
+    let n: int64 = entry_count(raw);
+    let mut out: string = "[";
+    let mut i: int64 = 0;
+    while i < n {
+        if i != drop_e {
+            let mut item: string = "";
+            if i == put_e {
+                if !eq(put_json, &"") {
+                    item = str_concat(put_json, &"");
+                } else {
+                    item = entry_obj(raw, i, toggle_e);
+                }
+            } else {
+                item = entry_obj(raw, i, toggle_e);
+            }
+            out = arr_add(&out, &item);
+        }
+        i = i + 1;
+    }
+    if put_e < 0 {
+        if !eq(put_json, &"") {
+            out = arr_add(&out, put_json);
+        }
+    }
+    return str_concat(&out, &"]");
+}
+
+pub fn render_config(raw: &string, lang: &string, drop_p: int64, put_p: int64, put_p_json: &string, drop_e: int64, put_e: int64, put_e_json: &string, toggle_e: int64, mask: bool) -> string effect(trap) {
+    let settings: string = settings_json(raw, lang);
+    let providers: string = providers_json(raw, drop_p, put_p, put_p_json, mask);
+    let entries: string = entries_json(raw, drop_e, put_e, put_e_json, toggle_e);
+    let mut out: string = "{\"version\":2,\"settings\":";
+    out = str_concat(&out, &settings);
+    out = str_concat(&out, &",\"providers\":");
+    out = str_concat(&out, &providers);
+    out = str_concat(&out, &",\"entries\":");
+    out = str_concat(&out, &entries);
+    out = str_concat(&out, &"}");
+    return out;
+}
+
+pub fn account_json(draft: &string) -> string effect(trap) {
+    let id: string = draft_get(draft, &"__id__");
+    let kind: string = draft_get(draft, &"__kind__");
+    let n: int64 = json_count(draft, &"");
+    let mut creds: string = "{";
+    let mut slot: int64 = 0;
+    while slot < n {
+        let got: Option<string> = json_key(draft, &"", slot);
+        match move got {
+            Some(key: string) => {
+                if !has_prefix(&key, &"__") {
+                    let val: string = draft_get(draft, &key);
+                    if !eq(&val, &"") {
+                        let quoted: string = q(&val);
+                        creds = obj_add(&creds, &key, &quoted);
+                    }
+                }
+            }
+            None => {}
+        }
+        slot = slot + 1;
+    }
+    creds = obj_end(&creds);
+    let mut out: string = "{";
+    let idq: string = q(&id);
+    out = obj_add(&out, &"id", &idq);
+    let kindq: string = q(&kind);
+    out = obj_add(&out, &"provider", &kindq);
+    out = obj_add(&out, &"creds", &creds);
+    return obj_end(&out);
+}
+
+fn upper_type(part: &string) -> string effect() {
+    let trimmed: string = str_trim(part);
+    let low: string = str_lower(&trimmed);
+    if eq(&low, &"a") {
+        return "A";
+    }
+    if eq(&low, &"aaaa") {
+        return "AAAA";
+    }
+    return "";
+}
+
+fn types_json(csv: &string) -> Result<string, string> effect(trap) {
+    let parts: List<string> = str_split(csv, &",");
+    let n: int64 = list_len(&parts);
+    let mut out: string = "[";
+    let mut count: int64 = 0;
+    let mut i: int64 = 0;
+    while i < n {
+        let got: Option<string> = list_clone_at(&parts, i);
+        match move got {
+            Some(part: string) => {
+                let typ: string = upper_type(&part);
+                if !eq(&typ, &"") {
+                    let quoted: string = q(&typ);
+                    out = arr_add(&out, &quoted);
+                    count = count + 1;
+                }
+            }
+            None => {}
+        }
+        i = i + 1;
+    }
+    out = str_concat(&out, &"]");
+    if count <= 0 {
+        return Err("bad_types");
+    }
+    return Ok(move out);
+}
+
+fn types_csv(raw: &string, i: int64) -> string effect(trap) {
+    let tc: int64 = type_count(raw, i);
+    let mut out: string = "";
+    let mut t: int64 = 0;
+    while t < tc {
+        if t > 0 {
+            out = str_concat(&out, &", ");
+        }
+        let tv: string = type_at(raw, i, t);
+        out = str_concat(&out, &tv);
+        t = t + 1;
+    }
+    return out;
+}
+
+pub fn entry_json(draft: &string) -> Result<string, string> effect(trap) {
+    let name0: string = draft_get(draft, &"name");
+    let name: string = str_trim(&name0);
+    let pid0: string = draft_get(draft, &"provider_id");
+    let pid: string = str_trim(&pid0);
+    if eq(&name, &"") {
+        return Err("rec_required");
+    }
+    if eq(&pid, &"") {
+        return Err("rec_required");
+    }
+    let csv: string = draft_get(draft, &"types");
+    let types_res: Result<string, string> = types_json(&csv);
+    let mut types: string = "";
+    match move types_res {
+        Ok(body: string) => {
+            types = move body;
+        }
+        Err(msg: string) => {
+            return Err(move msg);
+        }
+    }
+    let ttl0: string = draft_get(draft, &"ttl");
+    let ttl: string = str_trim(&ttl0);
+    let mut ttl_raw: string = "";
+    let mut bad_ttl: bool = false;
+    if !eq(&ttl, &"") {
+        let parsed: Option<int64> = string_to_int(&ttl);
+        match move parsed {
+            Some(n: int64) => {
+                if n < 0 {
+                    bad_ttl = true;
+                } else {
+                    if n > 0 {
+                        ttl_raw = int_to_string(n);
+                    }
+                }
+            }
+            None => {
+                bad_ttl = true;
+            }
+        }
+    }
+    if bad_ttl {
+        return Err("bad_ttl");
+    }
+    let src0: string = draft_get(draft, &"ip_source");
+    let src: string = str_trim(&src0);
+    let src_err: string = ip_source_error(&src);
+    if !eq(&src_err, &"") {
+        return Err(move src_err);
+    }
+    let opt0: string = draft_get(draft, &"options");
+    let opt: string = str_trim(&opt0);
+    let mut opt_json: string = "{}";
+    if !eq(&opt, &"") {
+        if !has_prefix(&opt, &"{") {
+            return Err("bad_options");
+        }
+        let parsed_opt: Option<int64> = json_len(&opt, &"");
+        match move parsed_opt {
+            Some(_) => {
+                opt_json = str_concat(&opt, &"");
+            }
+            None => {
+                return Err("bad_options");
+            }
+        }
+    }
+    let id: string = draft_get(draft, &"__id__");
+    let zone0: string = draft_get(draft, &"zone");
+    let zone: string = str_trim(&zone0);
+    let en: string = draft_get(draft, &"__enabled__");
+    let mut out: string = "{";
+    let idq: string = q(&id);
+    out = obj_add(&out, &"id", &idq);
+    let nameq: string = q(&name);
+    out = obj_add(&out, &"name", &nameq);
+    if !eq(&zone, &"") {
+        let zoneq: string = q(&zone);
+        out = obj_add(&out, &"zone", &zoneq);
+    }
+    let pidq: string = q(&pid);
+    out = obj_add(&out, &"provider_id", &pidq);
+    out = obj_add(&out, &"types", &types);
+    if !eq(&ttl_raw, &"") {
+        out = obj_add(&out, &"ttl", &ttl_raw);
+    }
+    if eq(&en, &"false") {
+        out = obj_add(&out, &"enabled", &"false");
+    } else {
+        out = obj_add(&out, &"enabled", &"true");
+    }
+    if !eq(&src, &"") {
+        let srcq: string = q(&src);
+        out = obj_add(&out, &"ip_source", &srcq);
+    }
+    if !eq(&opt_json, &"{}") {
+        out = obj_add(&out, &"options", &opt_json);
+    }
+    return Ok(obj_end(&out));
+}
+
+pub fn draft_new_account(kind: &string) -> string effect(trap) {
+    let mut id: string = str_concat(kind, &"-1");
+    let mut draft: string = "{}";
+    draft = draft_set(&draft, &"__id__", &id);
+    draft = draft_set(&draft, &"__kind__", kind);
+    draft = draft_set(&draft, &"__err__", &"");
+    draft = draft_set(&draft, &"__enabled__", &"true");
+    let _id: string = id;
+    return draft;
+}
+
+pub fn draft_edit_account(raw: &string, i: int64) -> string effect(trap) {
+    let id: string = provider_field(raw, i, &"id");
+    let kind: string = provider_field(raw, i, &"provider");
+    let mut draft: string = "{}";
+    draft = draft_set(&draft, &"__id__", &id);
+    draft = draft_set(&draft, &"__kind__", &kind);
+    draft = draft_set(&draft, &"__err__", &"");
+    draft = draft_set(&draft, &"__enabled__", &"true");
+    let path: string = creds_path(i);
+    let n: int64 = json_count(raw, &path);
+    let mut slot: int64 = 0;
+    while slot < n {
+        let got: Option<string> = json_key(raw, &path, slot);
+        match move got {
+            Some(k: string) => {
+                let child: string = path_join(&path, &k);
+                let val: string = json_string(raw, &child);
+                draft = draft_set(&draft, &k, &val);
+            }
+            None => {}
+        }
+        slot = slot + 1;
+    }
+    return draft;
+}
+
+pub fn draft_new_record(pid: &string) -> string effect(trap) {
+    let mut draft: string = "{}";
+    draft = draft_set(&draft, &"__id__", &"");
+    draft = draft_set(&draft, &"__kind__", &"");
+    draft = draft_set(&draft, &"__err__", &"");
+    draft = draft_set(&draft, &"__enabled__", &"true");
+    draft = draft_set(&draft, &"name", &"");
+    draft = draft_set(&draft, &"zone", &"");
+    draft = draft_set(&draft, &"provider_id", pid);
+    draft = draft_set(&draft, &"types", &"A, AAAA");
+    draft = draft_set(&draft, &"ttl", &"0");
+    draft = draft_set(&draft, &"ip_source", &"public");
+    draft = draft_set(&draft, &"options", &"");
+    return draft;
+}
+
+pub fn draft_edit_record(raw: &string, i: int64) -> string effect(trap) {
+    let mut id: string = entry_field(raw, i, &"id");
+    if eq(&id, &"") {
+        let n: string = int_to_string(i + 1);
+        id = str_concat(&"entry-", &n);
+    }
+    let name: string = entry_field(raw, i, &"name");
+    let zone: string = entry_field(raw, i, &"zone");
+    let pid: string = entry_field(raw, i, &"provider_id");
+    let ttl: string = entry_field(raw, i, &"ttl");
+    let src: string = entry_field(raw, i, &"ip_source");
+    let types: string = types_csv(raw, i);
+    let path: string = options_path(i);
+    let options: string = object_at(raw, &path, false);
+    let mut opt: string = "";
+    if !eq(&options, &"{}") {
+        opt = options;
+    }
+    let mut en: string = "true";
+    if !entry_enabled(raw, i) {
+        en = "false";
+    }
+    let mut src_use: string = str_concat(&src, &"");
+    if eq(&src_use, &"") {
+        src_use = "public";
+    }
+    let mut ttl_use: string = str_concat(&ttl, &"");
+    if eq(&ttl_use, &"") {
+        ttl_use = "0";
+    }
+    let mut draft: string = "{}";
+    draft = draft_set(&draft, &"__id__", &id);
+    draft = draft_set(&draft, &"__kind__", &"");
+    draft = draft_set(&draft, &"__err__", &"");
+    draft = draft_set(&draft, &"__enabled__", &en);
+    draft = draft_set(&draft, &"name", &name);
+    draft = draft_set(&draft, &"zone", &zone);
+    draft = draft_set(&draft, &"provider_id", &pid);
+    draft = draft_set(&draft, &"types", &types);
+    draft = draft_set(&draft, &"ttl", &ttl_use);
+    draft = draft_set(&draft, &"ip_source", &src_use);
+    draft = draft_set(&draft, &"options", &opt);
+    return draft;
+}

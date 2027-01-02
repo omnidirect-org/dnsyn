@@ -1,0 +1,930 @@
+use "text.bur";
+use "lang.bur";
+use "config.bur";
+use "catalog.bur";
+use "deploy.bur";
+use "edit.bur";
+use "wire.bur";
+
+fn nl(text: &string) -> string effect() {
+    return str_concat(text, &"\n");
+}
+
+fn join(a: &string, b: &string) -> string effect() {
+    return str_concat(a, b);
+}
+
+fn view_at(view: &string, index: int64) -> int64 effect(trap) {
+    let parts: List<string> = str_split(view, &",");
+    let got: Option<string> = list_clone_at(&parts, index);
+    match move got {
+        Some(s: string) => {
+            let parsed: Option<int64> = string_to_int(&s);
+            match move parsed {
+                Some(n: int64) => {
+                    return n;
+                }
+                None => {
+                    return 0;
+                }
+            }
+        }
+        None => {
+            return 0;
+        }
+    }
+}
+
+fn tab_key(index: int64) -> string effect() {
+    if index == 0 {
+        return "tab.overview";
+    }
+    if index == 1 {
+        return "tab.accounts";
+    }
+    if index == 2 {
+        return "tab.records";
+    }
+    if index == 3 {
+        return "tab.activity";
+    }
+    return "tab.deploy";
+}
+
+fn action_key(index: int64) -> string effect() {
+    if index == 0 {
+        return "s";
+    }
+    if index == 1 {
+        return "d";
+    }
+    if index == 2 {
+        return "p";
+    }
+    if index == 3 {
+        return "a";
+    }
+    if index == 4 {
+        return "r";
+    }
+    if index == 5 {
+        return "L";
+    }
+    return "w";
+}
+
+fn action_label(locale: &string, index: int64) -> string effect(trap) {
+    if index == 0 {
+        return tr(locale, &"act.sync");
+    }
+    if index == 1 {
+        return tr(locale, &"act.dryrun");
+    }
+    if index == 2 {
+        return tr(locale, &"act.probe");
+    }
+    if index == 3 {
+        return tr(locale, &"act.add_acct");
+    }
+    if index == 4 {
+        return tr(locale, &"act.add_rec");
+    }
+    if index == 5 {
+        let base: string = tr(locale, &"act.lang");
+        let name: string = locale_native(locale);
+        let tail: string = join(&" (", &name);
+        let tail2: string = join(&tail, &")");
+        return join(&base, &tail2);
+    }
+    return tr(locale, &"act.save");
+}
+
+fn hint_pair(key: &string, label: &string) -> string effect() {
+    let open: string = join(key, &" ");
+    return join(&open, label);
+}
+
+fn line_at(blob: &string, index: int64) -> string effect(trap) {
+    let lines: List<string> = str_split(blob, &"\n");
+    let got: Option<string> = list_clone_at(&lines, index);
+    match move got {
+        Some(s: string) => {
+            return s;
+        }
+        None => {
+            return "";
+        }
+    }
+}
+
+fn verify_of(blob: &string, id: &string) -> string effect(trap) {
+    let lines: List<string> = str_split(blob, &"\n");
+    let n: int64 = list_len(&lines);
+    let mut i: int64 = 0;
+    while i < n {
+        let got: Option<string> = list_clone_at(&lines, i);
+        match move got {
+            Some(line: string) => {
+                let pid: string = tab_field(&line, 0);
+                if eq(&pid, id) {
+                    return tab_field(&line, 1);
+                }
+            }
+            None => {}
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+fn keep_event(line: &string, filter: &string) -> bool effect(trap) {
+    if eq(line, &"") {
+        return false;
+    }
+    let action: string = tab_field(line, 3);
+    let err: string = tab_field(line, 7);
+    if eq(filter, &"errors") {
+        return !eq(&err, &"");
+    }
+    if eq(filter, &"changed") {
+        if !eq(&err, &"") {
+            return false;
+        }
+        if eq(&action, &"created") {
+            return true;
+        }
+        if eq(&action, &"updated") {
+            return true;
+        }
+        return false;
+    }
+    return true;
+}
+
+fn event_row(line: &string) -> string effect(trap) {
+    let domain: string = tab_field(line, 0);
+    let typ: string = tab_field(line, 1);
+    let provider: string = tab_field(line, 2);
+    let action: string = tab_field(line, 3);
+    let message: string = tab_field(line, 6);
+    let err: string = tab_field(line, 7);
+    let lat: string = tab_field(line, 8);
+    let mut badge: string = "SKIP";
+    let mut detail: string = str_concat(&message, &"");
+    if !eq(&err, &"") {
+        badge = "ERR ";
+        detail = str_concat(&err, &"");
+    } else {
+        if eq(&action, &"created") {
+            badge = "NEW ";
+        } else {
+            if eq(&action, &"updated") {
+                badge = "UPD ";
+            }
+        }
+    }
+    let mut row: string = str_concat(&badge, &" ");
+    row = str_concat(&row, &domain);
+    row = str_concat(&row, &" ");
+    row = str_concat(&row, &typ);
+    row = str_concat(&row, &" ");
+    row = str_concat(&row, &provider);
+    row = str_concat(&row, &" ");
+    row = str_concat(&row, &detail);
+    row = str_concat(&row, &" (");
+    row = str_concat(&row, &lat);
+    row = str_concat(&row, &"ms)");
+    return row;
+}
+
+fn header(locale: &string, path: &string, dirty: int64, probing: int64, syncing: int64) -> string effect(trap) {
+    let mut head: string = join(&"DDNS  dev  ", path);
+    head = join(&head, &"  ");
+    head = join(&head, locale);
+    if dirty != 0 {
+        head = join(&head, &" ");
+        let mark: string = tr(locale, &"status.unsaved");
+        head = join(&head, &mark);
+    }
+    if syncing != 0 {
+        head = join(&head, &" ");
+        let sync: string = tr(locale, &"status.syncing");
+        head = join(&head, &sync);
+    } else {
+        if probing != 0 {
+            head = join(&head, &" ");
+            let probe: string = tr(locale, &"status.probing");
+            head = join(&head, &probe);
+        }
+    }
+    return nl(&head);
+}
+
+fn tab_row(locale: &string, tab: int64) -> string effect(trap) {
+    let mut out: string = "";
+    let mut i: int64 = 0;
+    while i < 5 {
+        let key: string = tab_key(i);
+        let label: string = tr(locale, &key);
+        if i == tab {
+            out = join(&out, &"[");
+            out = join(&out, &label);
+            out = join(&out, &"] ");
+        } else {
+            out = join(&out, &label);
+            out = join(&out, &"  ");
+        }
+        i = i + 1;
+    }
+    return nl(&out);
+}
+
+fn ip_card(locale: &string, title_key: &string, ip: &string, err: &string, probing: int64) -> string effect(trap) {
+    let title: string = tr(locale, title_key);
+    let mut out: string = nl(&title);
+    if probing != 0 {
+        let body: string = tr(locale, &"status.probing");
+        return join(&out, &nl(&body));
+    }
+    if !eq(err, &"") {
+        let bad: string = tr(locale, &"status.unavailable");
+        out = join(&out, &nl(&bad));
+        return join(&out, &nl(err));
+    }
+    if !eq(ip, &"") {
+        return join(&out, &nl(ip));
+    }
+    let pending: string = tr(locale, &"status.pending");
+    return join(&out, &nl(&pending));
+}
+
+fn overview(locale: &string, cursor: int64, raw: &string, events: &string, v4: &string, v6: &string, v4err: &string, v6err: &string, probing: int64, created: int64, updated: int64, skipped: int64, failed: int64, last_sync: &string) -> string effect(trap) {
+    let mut out: string = ip_card(locale, &"ov.ipv4", v4, v4err, probing);
+    out = join(&out, &ip_card(locale, &"ov.ipv6", v6, v6err, probing));
+    let summary: string = tr(locale, &"ov.summary");
+    let mut when: string = str_concat(last_sync, &"");
+    if eq(&when, &"") {
+        when = tr(locale, &"status.never");
+    }
+    let last: string = fill1(&tr(locale, &"ov.last_sync"), &when);
+    let head: string = join(&summary, &"  ");
+    let head2: string = join(&head, &last);
+    out = join(&out, &nl(&head2));
+    let pc: string = int_to_string(provider_count(raw));
+    let ec: int64 = entry_count(raw);
+    let mut enabled: int64 = 0;
+    let mut e: int64 = 0;
+    while e < ec {
+        if entry_enabled(raw, e) {
+            enabled = enabled + 1;
+        }
+        e = e + 1;
+    }
+    let recs: string = join(&int_to_string(enabled), &"/");
+    let recs2: string = join(&recs, &int_to_string(ec));
+    let mut stats: string = tr(locale, &"ov.stat.accts");
+    stats = join(&stats, &" ");
+    stats = join(&stats, &pc);
+    stats = join(&stats, &"  ");
+    stats = join(&stats, &tr(locale, &"ov.stat.recs"));
+    stats = join(&stats, &" ");
+    stats = join(&stats, &recs2);
+    stats = join(&stats, &"  ");
+    stats = join(&stats, &tr(locale, &"ov.stat.new"));
+    stats = join(&stats, &" ");
+    stats = join(&stats, &int_to_string(created));
+    stats = join(&stats, &"  ");
+    stats = join(&stats, &tr(locale, &"ov.stat.upd"));
+    stats = join(&stats, &" ");
+    stats = join(&stats, &int_to_string(updated));
+    stats = join(&stats, &"  ");
+    stats = join(&stats, &tr(locale, &"ov.stat.skip"));
+    stats = join(&stats, &" ");
+    stats = join(&stats, &int_to_string(skipped));
+    stats = join(&stats, &"  ");
+    stats = join(&stats, &tr(locale, &"ov.stat.err"));
+    stats = join(&stats, &" ");
+    stats = join(&stats, &int_to_string(failed));
+    out = join(&out, &nl(&stats));
+    let actions: string = tr(locale, &"ov.actions");
+    let ah: string = tr(locale, &"ov.actions_hint");
+    let ahead: string = join(&actions, &"  ");
+    let ahead2: string = join(&ahead, &ah);
+    out = join(&out, &nl(&ahead2));
+    let mut i: int64 = 0;
+    while i < 7 {
+        let key: string = action_key(i);
+        let label: string = action_label(locale, i);
+        let mut entry: string = join(&"[", &key);
+        entry = join(&entry, &"] ");
+        entry = join(&entry, &label);
+        if i == cursor {
+            let mark: string = join(&"> ", &entry);
+            out = join(&out, &nl(&mark));
+        } else {
+            let mark2: string = join(&"  ", &entry);
+            out = join(&out, &nl(&mark2));
+        }
+        i = i + 1;
+    }
+    let recent: string = tr(locale, &"ov.recent");
+    out = join(&out, &nl(&recent));
+    let lines: List<string> = str_split(events, &"\n");
+    let n: int64 = list_len(&lines);
+    let mut shown: int64 = 0;
+    let mut j: int64 = 0;
+    while j < n {
+        if shown < 4 {
+            let got: Option<string> = list_clone_at(&lines, j);
+            match move got {
+                Some(line: string) => {
+                    if keep_event(&line, &"all") {
+                        let row: string = event_row(&line);
+                        out = join(&out, &nl(&row));
+                        shown = shown + 1;
+                    }
+                }
+                None => {}
+            }
+        }
+        j = j + 1;
+    }
+    if shown == 0 {
+        let none: string = tr(locale, &"ov.no_events");
+        out = join(&out, &nl(&none));
+    }
+    return out;
+}
+
+fn cred_keys(raw: &string, i: int64) -> string effect(trap) {
+    let base: string = index_path(&"providers", i);
+    let path: string = str_concat(&base, &".creds");
+    let n: int64 = json_count(raw, &path);
+    let mut out: string = "";
+    let mut k: int64 = 0;
+    while k < n {
+        let got: Option<string> = json_key(raw, &path, k);
+        match move got {
+            Some(key: string) => {
+                if !eq(&out, &"") {
+                    out = str_concat(&out, &",");
+                }
+                out = str_concat(&out, &key);
+            }
+            None => {}
+        }
+        k = k + 1;
+    }
+    return out;
+}
+
+fn accounts(locale: &string, raw: &string, cursor: int64, verify: &string) -> string effect(trap) {
+    let n: int64 = provider_count(raw);
+    let title: string = fill1(&tr(locale, &"accts.title"), &int_to_string(n));
+    let mut out: string = nl(&title);
+    if n <= 0 {
+        let empty: string = fill1(&tr(locale, &"accts.empty"), &"19");
+        return join(&out, &nl(&empty));
+    }
+    let mut i: int64 = 0;
+    while i < n {
+        let id: string = provider_field(raw, i, &"id");
+        let kind: string = provider_field(raw, i, &"provider");
+        let mut name: string = str_concat(&kind, &"");
+        let idx: int64 = provider_index_of(&kind);
+        if idx >= 0 {
+            name = provider_name(idx);
+        }
+        let mut cat: string = "";
+        if idx >= 0 {
+            cat = provider_category(idx);
+        }
+        let keys: string = cred_keys(raw, i);
+        let status: string = verify_of(verify, &id);
+        let mut badge: string = tr(locale, &"status.idle");
+        if eq(&status, &"OK") {
+            badge = "OK";
+        } else {
+            if !eq(&status, &"") {
+                badge = str_concat(&status, &"");
+            }
+        }
+        let mut line: string = join(&id, &"  ");
+        line = join(&line, &name);
+        line = join(&line, &"  ");
+        line = join(&line, &cat);
+        line = join(&line, &"  ");
+        line = join(&line, &keys);
+        line = join(&line, &"  ");
+        line = join(&line, &badge);
+        if i == cursor {
+            let mark: string = join(&"> ", &line);
+            out = join(&out, &nl(&mark));
+        } else {
+            let mark2: string = join(&"  ", &line);
+            out = join(&out, &nl(&mark2));
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+fn types_text(raw: &string, i: int64) -> string effect(trap) {
+    let tc: int64 = type_count(raw, i);
+    let mut out: string = "";
+    let mut t: int64 = 0;
+    while t < tc {
+        if t > 0 {
+            out = str_concat(&out, &",");
+        }
+        let tv: string = type_at(raw, i, t);
+        out = str_concat(&out, &tv);
+        t = t + 1;
+    }
+    return out;
+}
+
+fn option_text(raw: &string, i: int64) -> string effect(trap) {
+    let base: string = index_path(&"entries", i);
+    let path: string = str_concat(&base, &".options");
+    let n: int64 = json_count(raw, &path);
+    let mut out: string = "";
+    let mut k: int64 = 0;
+    while k < n {
+        let got: Option<string> = json_key(raw, &path, k);
+        match move got {
+            Some(key: string) => {
+                let child: string = str_concat(&path, &".");
+                let full: string = str_concat(&child, &key);
+                let val: string = json_string(raw, &full);
+                if !eq(&val, &"") {
+                    if !eq(&out, &"") {
+                        out = str_concat(&out, &",");
+                    }
+                    out = str_concat(&out, &key);
+                    out = str_concat(&out, &"=");
+                    out = str_concat(&out, &val);
+                }
+            }
+            None => {}
+        }
+        k = k + 1;
+    }
+    return out;
+}
+
+fn records(locale: &string, raw: &string, cursor: int64) -> string effect(trap) {
+    let n: int64 = entry_count(raw);
+    let title: string = fill1(&tr(locale, &"recs.title"), &int_to_string(n));
+    let mut out: string = nl(&title);
+    if n <= 0 {
+        let empty: string = tr(locale, &"recs.empty");
+        return join(&out, &nl(&empty));
+    }
+    let mut head: string = tr(locale, &"recs.col.st");
+    head = join(&head, &" ");
+    head = join(&head, &tr(locale, &"recs.col.domain"));
+    head = join(&head, &" ");
+    head = join(&head, &tr(locale, &"recs.col.types"));
+    head = join(&head, &" ");
+    head = join(&head, &tr(locale, &"recs.col.acct"));
+    head = join(&head, &" ");
+    head = join(&head, &tr(locale, &"recs.col.ttl"));
+    head = join(&head, &" ");
+    head = join(&head, &tr(locale, &"recs.col.src"));
+    head = join(&head, &" ");
+    head = join(&head, &tr(locale, &"recs.col.opts"));
+    out = join(&out, &nl(&head));
+    let mut i: int64 = 0;
+    while i < n {
+        let mut state: string = "o";
+        if entry_enabled(raw, i) {
+            state = "*";
+        }
+        let name: string = entry_field(raw, i, &"name");
+        let types: string = types_text(raw, i);
+        let pid: string = entry_field(raw, i, &"provider_id");
+        let ttl: string = entry_field(raw, i, &"ttl");
+        let mut ttl_show: string = "auto";
+        if !eq(&ttl, &"") {
+            if !eq(&ttl, &"0") {
+                ttl_show = join(&ttl, &"s");
+            }
+        }
+        let mut src: string = entry_field(raw, i, &"ip_source");
+        if eq(&src, &"") {
+            src = "public";
+        }
+        let opts: string = option_text(raw, i);
+        let mut line: string = join(&state, &"  ");
+        line = join(&line, &name);
+        line = join(&line, &" ");
+        line = join(&line, &types);
+        line = join(&line, &" ");
+        line = join(&line, &pid);
+        line = join(&line, &" ");
+        line = join(&line, &ttl_show);
+        line = join(&line, &" ");
+        line = join(&line, &src);
+        line = join(&line, &" ");
+        line = join(&line, &opts);
+        if i == cursor {
+            let mark: string = join(&"> ", &line);
+            out = join(&out, &nl(&mark));
+        } else {
+            let mark2: string = join(&"  ", &line);
+            out = join(&out, &nl(&mark2));
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+fn filter_label(locale: &string, filter: &string) -> string effect(trap) {
+    if eq(filter, &"changed") {
+        return tr(locale, &"filter.changed");
+    }
+    if eq(filter, &"errors") {
+        return tr(locale, &"filter.errors");
+    }
+    return tr(locale, &"filter.all");
+}
+
+fn activity(locale: &string, events: &string, filter: &string, offset: int64) -> string effect(trap) {
+    let lines: List<string> = str_split(events, &"\n");
+    let n: int64 = list_len(&lines);
+    let mut kept: int64 = 0;
+    let mut i: int64 = 0;
+    while i < n {
+        let got: Option<string> = list_clone_at(&lines, i);
+        match move got {
+            Some(line: string) => {
+                if keep_event(&line, filter) {
+                    kept = kept + 1;
+                }
+            }
+            None => {}
+        }
+        i = i + 1;
+    }
+    let label: string = filter_label(locale, filter);
+    let title: string = fill2(&tr(locale, &"log.title"), &int_to_string(kept), &label);
+    let mut out: string = nl(&title);
+    if kept <= 0 {
+        let empty: string = tr(locale, &"log.empty");
+        return join(&out, &nl(&empty));
+    }
+    let mut seen: int64 = 0;
+    let mut shown: int64 = 0;
+    i = 0;
+    while i < n {
+        let got2: Option<string> = list_clone_at(&lines, i);
+        match move got2 {
+            Some(line: string) => {
+                if keep_event(&line, filter) {
+                    if seen >= offset {
+                        if shown < 12 {
+                            let row: string = event_row(&line);
+                            out = join(&out, &nl(&row));
+                            shown = shown + 1;
+                        }
+                    }
+                    seen = seen + 1;
+                }
+            }
+            None => {}
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+fn deploy_name(locale: &string, index: int64) -> string effect(trap) {
+    if index == 0 {
+        return tr(locale, &"dep.tab.config");
+    }
+    if index == 1 {
+        return tr(locale, &"dep.tab.systemd");
+    }
+    if index == 2 {
+        return tr(locale, &"dep.tab.cron");
+    }
+    return tr(locale, &"dep.tab.compose");
+}
+
+fn deploy(locale: &string, raw: &string, path: &string, which: int64) -> string effect(trap) {
+    let title: string = tr(locale, &"dep.title");
+    let hint: string = tr(locale, &"dep.hint");
+    let head: string = join(&title, &"  ");
+    let head2: string = join(&head, &hint);
+    let mut out: string = nl(&head2);
+    let mut i: int64 = 0;
+    let mut row: string = "";
+    while i < 4 {
+        let name: string = deploy_name(locale, i);
+        if i == which {
+            row = join(&row, &"[");
+            row = join(&row, &name);
+            row = join(&row, &"] ");
+        } else {
+            row = join(&row, &name);
+            row = join(&row, &"  ");
+        }
+        i = i + 1;
+    }
+    out = join(&out, &nl(&row));
+    let none: int64 = missing_index();
+    if which == 0 {
+        let redacted: string = render_config(raw, &"", none, none, &"", none, none, &"", none, true);
+        return join(&out, &nl(&redacted));
+    }
+    let interval: string = setting_string(raw, &"interval");
+    let body: string = deploy_text(which, path, &interval);
+    return join(&out, &nl(&body));
+}
+
+fn footer(locale: &string, tab: int64) -> string effect(trap) {
+    let mut page: string = "";
+    if tab == 0 {
+        page = hint_pair(&"Enter", &tr(locale, &"hint.run"));
+        page = join(&page, &"  ");
+        page = join(&page, &hint_pair(&"s", &tr(locale, &"hint.sync")));
+        page = join(&page, &"  ");
+        page = join(&page, &hint_pair(&"d", &tr(locale, &"hint.dryrun")));
+        page = join(&page, &"  ");
+        page = join(&page, &hint_pair(&"a", &tr(locale, &"hint.add")));
+    }
+    if tab == 1 {
+        page = hint_pair(&"a", &tr(locale, &"hint.add"));
+        page = join(&page, &"  ");
+        page = join(&page, &hint_pair(&"e", &tr(locale, &"hint.edit")));
+        page = join(&page, &"  ");
+        page = join(&page, &hint_pair(&"v", &tr(locale, &"hint.verify")));
+        page = join(&page, &"  ");
+        page = join(&page, &hint_pair(&"x", &tr(locale, &"hint.del")));
+    }
+    if tab == 2 {
+        page = hint_pair(&"a", &tr(locale, &"hint.add"));
+        page = join(&page, &"  ");
+        page = join(&page, &hint_pair(&"e", &tr(locale, &"hint.edit")));
+        page = join(&page, &"  ");
+        page = join(&page, &hint_pair(&"space", &tr(locale, &"hint.toggle")));
+        page = join(&page, &"  ");
+        page = join(&page, &hint_pair(&"x", &tr(locale, &"hint.del")));
+    }
+    if tab == 3 {
+        page = hint_pair(&"f", &tr(locale, &"hint.filter"));
+        page = join(&page, &"  ");
+        page = join(&page, &hint_pair(&"c", &tr(locale, &"hint.clear")));
+    }
+    if tab == 4 {
+        page = hint_pair(&"e", &tr(locale, &"hint.export"));
+    }
+    let global: string = hint_pair(&"L", &tr(locale, &"hint.lang"));
+    let save: string = hint_pair(&"w", &tr(locale, &"hint.save"));
+    let quit: string = hint_pair(&"q", &tr(locale, &"hint.quit"));
+    let mut row: string = join(&global, &"  ");
+    row = join(&row, &save);
+    row = join(&row, &"  ");
+    row = join(&row, &quit);
+    let top: string = nl(&page);
+    return join(&top, &nl(&row));
+}
+
+fn lang_modal(locale: &string, cursor: int64) -> string effect(trap) {
+    let title: string = tr(locale, &"modal.pick_lang");
+    let hint: string = tr(locale, &"modal.lang_hint");
+    let mut out: string = nl(&title);
+    out = join(&out, &nl(&hint));
+    let mut i: int64 = 0;
+    while i < 12 {
+        let name: string = locale_name(i);
+        let code: string = locale_code(i);
+        let item: string = join(&name, &"  ");
+        let item2: string = join(&item, &code);
+        if i == cursor {
+            let mark: string = join(&"> ", &item2);
+            out = join(&out, &nl(&mark));
+        } else {
+            let mark2: string = join(&"  ", &item2);
+            out = join(&out, &nl(&mark2));
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+fn provider_modal(locale: &string, query: &string, cursor: int64) -> string effect(trap) {
+    let title: string = tr(locale, &"modal.pick_prov");
+    let hint: string = tr(locale, &"modal.pick_hint");
+    let mut out: string = nl(&title);
+    out = join(&out, &nl(&hint));
+    let mut qline: string = "> ";
+    qline = join(&qline, query);
+    out = join(&out, &nl(&qline));
+    let hits: int64 = catalog_hits(query);
+    if hits <= 0 {
+        let none: string = tr(locale, &"modal.no_match");
+        return join(&out, &nl(&none));
+    }
+    let mut start: int64 = 0;
+    if cursor > 8 {
+        start = cursor - 8;
+    }
+    let mut i: int64 = start;
+    let mut shown: int64 = 0;
+    while shown < 12 {
+        if i >= hits {
+            shown = 12;
+        } else {
+            let idx: int64 = catalog_hit(query, i);
+            if idx < 0 {
+                shown = 12;
+            } else {
+                let id: string = provider_id(idx);
+                let name: string = provider_name(idx);
+                let cat: string = provider_category(idx);
+                let mut item: string = join(&id, &"  ");
+                item = join(&item, &name);
+                item = join(&item, &"  ");
+                item = join(&item, &cat);
+                if i == cursor {
+                    let mark: string = join(&"> ", &item);
+                    out = join(&out, &nl(&mark));
+                } else {
+                    let mark2: string = join(&"  ", &item);
+                    out = join(&out, &nl(&mark2));
+                }
+                shown = shown + 1;
+                i = i + 1;
+            }
+        }
+    }
+    return out;
+}
+
+fn field_line(label: &string, value: &string, on: bool) -> string effect() {
+    let mut row: string = join(label, &": ");
+    row = join(&row, value);
+    if on {
+        let mark: string = join(&"> ", &row);
+        return nl(&mark);
+    }
+    let mark2: string = join(&"  ", &row);
+    return nl(&mark2);
+}
+
+fn account_modal(locale: &string, draft: &string, focus: int64) -> string effect(trap) {
+    let kind: string = draft_get(draft, &"__kind__");
+    let mut name: string = str_concat(&kind, &"");
+    let idx: int64 = provider_index_of(&kind);
+    if idx >= 0 {
+        name = provider_name(idx);
+    }
+    let editing: string = draft_get(draft, &"__edit__");
+    let mut title: string = fill1(&tr(locale, &"modal.add_acct"), &name);
+    if eq(&editing, &"1") {
+        title = fill1(&tr(locale, &"modal.edit_acct"), &name);
+    }
+    let hint: string = tr(locale, &"modal.form_hint");
+    let mut out: string = nl(&title);
+    out = join(&out, &nl(&hint));
+    let id: string = draft_get(draft, &"__id__");
+    out = join(&out, &field_line(&"Account ID", &id, focus == 0));
+    let slots: int64 = cred_slots(&kind);
+    let mut slot: int64 = 0;
+    while slot < slots {
+        let key: string = cred_form(&kind, slot);
+        let label: string = cred_label(&kind, &key);
+        let val: string = draft_get(draft, &key);
+        let on: bool = focus == (slot + 1);
+        out = join(&out, &field_line(&label, &val, on));
+        slot = slot + 1;
+    }
+    let err: string = draft_get(draft, &"__err__");
+    if !eq(&err, &"") {
+        out = join(&out, &nl(&err));
+    }
+    return out;
+}
+
+fn record_key(focus: int64) -> string effect() {
+    if focus == 0 {
+        return "name";
+    }
+    if focus == 1 {
+        return "zone";
+    }
+    if focus == 2 {
+        return "provider_id";
+    }
+    if focus == 3 {
+        return "types";
+    }
+    if focus == 4 {
+        return "ttl";
+    }
+    if focus == 5 {
+        return "ip_source";
+    }
+    return "options";
+}
+
+fn record_label(focus: int64) -> string effect() {
+    if focus == 0 {
+        return "Domain";
+    }
+    if focus == 1 {
+        return "Zone";
+    }
+    if focus == 2 {
+        return "Account ID";
+    }
+    if focus == 3 {
+        return "Types";
+    }
+    if focus == 4 {
+        return "TTL";
+    }
+    if focus == 5 {
+        return "IP Source";
+    }
+    return "Options";
+}
+
+fn record_modal(locale: &string, draft: &string, focus: int64) -> string effect(trap) {
+    let editing: string = draft_get(draft, &"__edit__");
+    let mut title: string = tr(locale, &"modal.add_rec");
+    if eq(&editing, &"1") {
+        title = tr(locale, &"modal.edit_rec");
+    }
+    let hint: string = tr(locale, &"modal.form_hint");
+    let mut out: string = nl(&title);
+    out = join(&out, &nl(&hint));
+    let mut i: int64 = 0;
+    while i < 7 {
+        let key: string = record_key(i);
+        let label: string = record_label(i);
+        let val: string = draft_get(draft, &key);
+        out = join(&out, &field_line(&label, &val, focus == i));
+        i = i + 1;
+    }
+    let err: string = draft_get(draft, &"__err__");
+    if !eq(&err, &"") {
+        out = join(&out, &nl(&err));
+    }
+    return out;
+}
+
+pub fn screen(locale: &string, path: &string, raw: &string, view: &string, filter: &string, query: &string, draft: &string, events: &string, toast: &string, verify: &string, v4: &string, v6: &string, v4err: &string, v6err: &string, last_sync: &string) -> string effect(trap) {
+    let tab: int64 = view_at(view, 0);
+    let cursor: int64 = view_at(view, 1);
+    let acct_cur: int64 = view_at(view, 2);
+    let rec_cur: int64 = view_at(view, 3);
+    let act_off: int64 = view_at(view, 4);
+    let deploy_tab: int64 = view_at(view, 5);
+    let modal: int64 = view_at(view, 6);
+    let modal_cur: int64 = view_at(view, 7);
+    let focus: int64 = view_at(view, 8);
+    let probing: int64 = view_at(view, 9);
+    let syncing: int64 = view_at(view, 10);
+    let dirty: int64 = view_at(view, 11);
+    let created: int64 = view_at(view, 12);
+    let updated: int64 = view_at(view, 13);
+    let skipped: int64 = view_at(view, 14);
+    let failed: int64 = view_at(view, 15);
+    if modal == 1 {
+        return lang_modal(locale, modal_cur);
+    }
+    if modal == 2 {
+        return provider_modal(locale, query, modal_cur);
+    }
+    if modal == 3 {
+        return account_modal(locale, draft, focus);
+    }
+    if modal == 4 {
+        return record_modal(locale, draft, focus);
+    }
+    let mut out: string = header(locale, path, dirty, probing, syncing);
+    out = join(&out, &tab_row(locale, tab));
+    if tab == 0 {
+        out = join(&out, &overview(locale, cursor, raw, events, v4, v6, v4err, v6err, probing, created, updated, skipped, failed, last_sync));
+    }
+    if tab == 1 {
+        out = join(&out, &accounts(locale, raw, acct_cur, verify));
+    }
+    if tab == 2 {
+        out = join(&out, &records(locale, raw, rec_cur));
+    }
+    if tab == 3 {
+        out = join(&out, &activity(locale, events, filter, act_off));
+    }
+    if tab == 4 {
+        out = join(&out, &deploy(locale, raw, path, deploy_tab));
+    }
+    if !eq(toast, &"") {
+        out = join(&out, &nl(toast));
+    }
+    out = join(&out, &footer(locale, tab));
+    return out;
+}

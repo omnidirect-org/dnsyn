@@ -1,0 +1,474 @@
+use "text.bur";
+use "config.bur";
+use "wire.bur";
+use "http.bur";
+
+fn host_of_url(url: &string) -> string effect(trap) {
+    let mut rest: string = str_concat(url, &"");
+    if has_prefix(&rest, &"https://") {
+        rest = strip_prefix(&rest, &"https://");
+    } else {
+        if has_prefix(&rest, &"http://") {
+            rest = strip_prefix(&rest, &"http://");
+        }
+    }
+    let slash: Option<int64> = str_find(&rest, &"/");
+    match move slash {
+        Some(i: int64) => {
+            return str_slice(&rest, 0, i);
+        }
+        None => {
+            return rest;
+        }
+    }
+}
+
+fn day_of(ms: int64) -> string effect(trap) {
+    let rfc: string = format_time_ms(ms);
+    return str_slice(&rfc, 0, 10);
+}
+
+fn hmac256(key_hex: &string, data: &string) -> Result<string, string> effect() {
+    let raw: string = utf8_hex(data);
+    return hmac_sha256(key_hex, &raw);
+}
+
+fn chain256(key_hex: &string, data: &string) -> Result<string, string> effect() {
+    return hmac256(key_hex, data);
+}
+
+fn hex_nibble(ch: &string) -> int64 effect(trap) {
+    let digits: string = "0123456789abcdef";
+    let low: string = str_lower(ch);
+    let mut i: int64 = 0;
+    while i < 16 {
+        let end: int64 = i + 1;
+        let d: string = str_slice(&digits, i, end);
+        if eq(&d, &low) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn pair_less(a: &string, b: &string) -> bool effect(trap) {
+    let ha: string = utf8_hex(a);
+    let hb: string = utf8_hex(b);
+    let na: int64 = len(&ha);
+    let nb: int64 = len(&hb);
+    let mut n: int64 = na;
+    if nb < na {
+        n = nb;
+    }
+    let mut i: int64 = 0;
+    while i < n {
+        let end: int64 = i + 1;
+        let ca: string = str_slice(&ha, i, end);
+        let cb: string = str_slice(&hb, i, end);
+        let da: int64 = hex_nibble(&ca);
+        let db: int64 = hex_nibble(&cb);
+        if da < db {
+            return true;
+        }
+        if da > db {
+            return false;
+        }
+        i = i + 1;
+    }
+    return na < nb;
+}
+
+fn bubble_once(blob: &string) -> string effect(trap) {
+    let parts: List<string> = str_split(blob, &"\n");
+    let n: int64 = list_len(&parts);
+    if n <= 1 {
+        return str_concat(blob, &"");
+    }
+    let mut out: string = "";
+    let mut prev: string = "";
+    let mut started: bool = false;
+    let mut i: int64 = 0;
+    while i < n {
+        let item: Option<string> = list_clone_at(&parts, i);
+        match move item {
+            Some(cur: string) => {
+                if !started {
+                    prev = move cur;
+                    started = true;
+                } else {
+                    if pair_less(&cur, &prev) {
+                        if !eq(&out, &"") {
+                            out = str_concat(&out, &"\n");
+                        }
+                        out = str_concat(&out, &cur);
+                    } else {
+                        if !eq(&out, &"") {
+                            out = str_concat(&out, &"\n");
+                        }
+                        out = str_concat(&out, &prev);
+                        prev = move cur;
+                    }
+                }
+            }
+            None => {}
+        }
+        i = i + 1;
+    }
+    if started {
+        if !eq(&out, &"") {
+            out = str_concat(&out, &"\n");
+        }
+        out = str_concat(&out, &prev);
+    }
+    return out;
+}
+
+fn sort_query(blob: &string) -> string effect(trap) {
+    let parts: List<string> = str_split(blob, &"\n");
+    let n: int64 = list_len(&parts);
+    let mut cur: string = str_concat(blob, &"");
+    let mut p: int64 = 0;
+    while p < n {
+        cur = bubble_once(&cur);
+        p = p + 1;
+    }
+    return str_replace(&cur, &"\n", &"&");
+}
+
+pub fn alidns_verify(net: &Net, env: &Env, clock: &Clock, raw: &string, pi: int64) -> Result<string, string> effect(net, env, clock, trap) {
+    return ali_call(net, env, clock, raw, pi, &"Action=DescribeDomains&PageSize=1");
+}
+
+pub fn alidns_update(net: &Net, env: &Env, clock: &Clock, raw: &string, pi: int64, ei: int64, typ: &string, ip: &string, dry: bool) -> Result<string, string> effect(net, env, clock, trap) {
+    let domain: string = normalize_name(&entry_field(raw, ei, &"name"));
+    let zone: string = resolved_zone(&domain, &entry_field(raw, ei, &"zone"));
+    let sub: string = host_of(&domain, &entry_field(raw, ei, &"zone"));
+    let raw_ttl: int64 = entry_ttl_raw(raw, ei);
+    let ttl: int64 = effective_ttl(raw, ei, 600);
+    let mut q: string = "Action=DescribeSubDomainRecords&SubDomain=";
+    q = str_concat(&q, &url_encode(&domain));
+    q = str_concat(&q, &"&Type=");
+    q = str_concat(&q, &url_encode(typ));
+    let listed: Result<string, string> = ali_call(net, env, clock, raw, pi, &q);
+    match move listed {
+        Ok(text: string) => {
+            let code: string = json_string(&text, &"Code");
+            if !eq(&code, &"") {
+                let msg: string = str_concat(&"alidns error ", &code);
+                return Err(move msg);
+            }
+            let n: int64 = json_count(&text, &"DomainRecords.Record");
+            if n == 0 {
+                if dry { return Ok(outcome(&"created", &"", ip, true)); }
+                let mut add: string = "Action=AddDomainRecord&DomainName=";
+                add = str_concat(&add, &url_encode(&zone));
+                add = str_concat(&add, &"&RR=");
+                add = str_concat(&add, &url_encode(&sub));
+                add = str_concat(&add, &"&TTL=");
+                add = str_concat(&add, &int_to_string(ttl));
+                add = str_concat(&add, &"&Type=");
+                add = str_concat(&add, &url_encode(typ));
+                add = str_concat(&add, &"&Value=");
+                add = str_concat(&add, &url_encode(ip));
+                let created: Result<string, string> = ali_call(net, env, clock, raw, pi, &add);
+                match move created {
+                    Ok(body: string) => {
+                        if !eq(&json_string(&body, &"Code"), &"") {
+                            return Err("alidns add");
+                        }
+                        return Ok(outcome(&"created", &"", ip, false));
+                    }
+                    Err(msg: string) => { return Err(move msg); }
+                }
+            }
+            let old: string = json_string(&text, &"DomainRecords.Record.0.Value");
+            let old_ttl: string = json_string(&text, &"DomainRecords.Record.0.TTL");
+            let rid: string = json_string(&text, &"DomainRecords.Record.0.RecordId");
+            let mut same: bool = raw_ttl == 0;
+            let parsed: Option<int64> = string_to_int(&old_ttl);
+            match move parsed {
+                Some(n: int64) => {
+                    if n == ttl { same = true; }
+                }
+                None => {}
+            }
+            if eq(&old, ip) {
+                if same { return Ok(outcome(&"skipped", &old, ip, dry)); }
+            }
+            if dry { return Ok(outcome(&"updated", &old, ip, true)); }
+            let mut upd: string = "Action=UpdateDomainRecord&RR=";
+            upd = str_concat(&upd, &url_encode(&sub));
+            upd = str_concat(&upd, &"&RecordId=");
+            upd = str_concat(&upd, &url_encode(&rid));
+            upd = str_concat(&upd, &"&TTL=");
+            upd = str_concat(&upd, &int_to_string(ttl));
+            upd = str_concat(&upd, &"&Type=");
+            upd = str_concat(&upd, &url_encode(typ));
+            upd = str_concat(&upd, &"&Value=");
+            upd = str_concat(&upd, &url_encode(ip));
+            let wrote: Result<string, string> = ali_call(net, env, clock, raw, pi, &upd);
+            match move wrote {
+                Ok(body: string) => {
+                    if !eq(&json_string(&body, &"Code"), &"") {
+                        return Err("alidns update");
+                    }
+                    return Ok(outcome(&"updated", &old, ip, false));
+                }
+                Err(msg: string) => { return Err(move msg); }
+            }
+        }
+        Err(msg: string) => { return Err(move msg); }
+    }
+}
+
+fn ali_call(net: &Net, env: &Env, clock: &Clock, raw: &string, pi: int64, extra: &string) -> Result<string, string> effect(net, env, clock, trap) {
+    let id: Result<string, string> = must_cred(env, raw, pi, &"access_key_id");
+    let secret: Result<string, string> = must_cred(env, raw, pi, &"access_key_secret");
+    match move id {
+        Ok(key_id: string) => {
+            match move secret {
+                Ok(key_secret: string) => {
+                    let base: Result<string, string> = service_base(env, raw, pi, &"https://alidns.aliyuncs.com");
+                    match move base {
+                        Ok(root: string) => {
+                            let now: int64 = clock_now_ms(clock);
+                            let stamp: string = format_time_ms(now);
+                            let digest: string = sha256_hex(&stamp);
+                            let nonce: string = str_slice(&digest, 0, 16);
+                            let extra_lines: string = str_replace(extra, &"&", &"\n");
+                            let mut blob: string = "AccessKeyId=";
+                            blob = str_concat(&blob, &url_encode(&key_id));
+                            blob = str_concat(&blob, &"\n");
+                            blob = str_concat(&blob, &extra_lines);
+                            blob = str_concat(&blob, &"\nFormat=JSON\nSignatureMethod=HMAC-SHA1\nSignatureNonce=");
+                            blob = str_concat(&blob, &url_encode(&nonce));
+                            blob = str_concat(&blob, &"\nSignatureVersion=1.0\nTimestamp=");
+                            blob = str_concat(&blob, &url_encode(&stamp));
+                            blob = str_concat(&blob, &"\nVersion=2015-01-09");
+                            let canon: string = sort_query(&blob);
+                            let encoded: string = url_encode(&canon);
+                            let to_sign: string = str_concat(&"GET&%2F&", &encoded);
+                            let key: string = str_concat(&key_secret, &"&");
+                            let mac: Result<string, string> = hmac_sha1(&utf8_hex(&key), &utf8_hex(&to_sign));
+                            match move mac {
+                                Ok(hexed: string) => {
+                                    let b64: Result<string, string> = b64_encode_hex(&hexed);
+                                    match move b64 {
+                                        Ok(sig: string) => {
+                                            let mut url: string = str_concat(&root, &"/?");
+                                            url = str_concat(&url, &canon);
+                                            url = str_concat(&url, &"&Signature=");
+                                            url = str_concat(&url, &url_encode(&sig));
+                                            let got: Result<string, string> = http_exchange(net, &"GET", &url, &"", &"");
+                                            match move got {
+                                                Ok(packed: string) => {
+                                                    return http_ok_body(&packed, &"alidns");
+                                                }
+                                                Err(msg: string) => { return Err(move msg); }
+                                            }
+                                        }
+                                        Err(msg: string) => { return Err(move msg); }
+                                    }
+                                }
+                                Err(msg: string) => { return Err(move msg); }
+                            }
+                        }
+                        Err(msg: string) => { return Err(move msg); }
+                    }
+                }
+                Err(msg: string) => { return Err(move msg); }
+            }
+        }
+        Err(msg: string) => { return Err(move msg); }
+    }
+}
+
+pub fn dnspod_verify(net: &Net, env: &Env, clock: &Clock, raw: &string, pi: int64) -> Result<string, string> effect(net, env, clock, trap) {
+    let body: string = "{\"Limit\":1}";
+    return dnspod_call(net, env, clock, raw, pi, &"DescribeDomainList", &body);
+}
+
+pub fn dnspod_update(net: &Net, env: &Env, clock: &Clock, raw: &string, pi: int64, ei: int64, typ: &string, ip: &string, dry: bool) -> Result<string, string> effect(net, env, clock, trap) {
+    let domain: string = entry_field(raw, ei, &"name");
+    let zone: string = resolved_zone(&domain, &entry_field(raw, ei, &"zone"));
+    let sub: string = host_of(&domain, &entry_field(raw, ei, &"zone"));
+    let raw_ttl: int64 = entry_ttl_raw(raw, ei);
+    let ttl: int64 = effective_ttl(raw, ei, 600);
+    let mut payload: string = "{\"Domain\":";
+    payload = str_concat(&payload, &quote_json(&zone));
+    payload = str_concat(&payload, &",\"Subdomain\":");
+    payload = str_concat(&payload, &quote_json(&sub));
+    payload = str_concat(&payload, &",\"RecordType\":");
+    payload = str_concat(&payload, &quote_json(typ));
+    payload = str_concat(&payload, &"}");
+    let listed: Result<string, string> = dnspod_call(net, env, clock, raw, pi, &"DescribeRecordList", &payload);
+    match move listed {
+        Ok(text: string) => {
+            let n: int64 = json_count(&text, &"Response.RecordList");
+            if n == 0 {
+                return dnspod_create(net, env, clock, raw, pi, &zone, &sub, typ, ip, ttl, dry);
+            }
+            let old: string = json_string(&text, &"Response.RecordList.0.Value");
+            let old_ttl: string = json_string(&text, &"Response.RecordList.0.TTL");
+            let rid: string = json_string(&text, &"Response.RecordList.0.RecordId");
+            let mut same: bool = raw_ttl == 0;
+            let parsed: Option<int64> = string_to_int(&old_ttl);
+            match move parsed {
+                Some(v: int64) => { if v == ttl { same = true; } }
+                None => {}
+            }
+            if eq(&old, ip) {
+                if same { return Ok(outcome(&"skipped", &old, ip, dry)); }
+            }
+            if dry { return Ok(outcome(&"updated", &old, ip, true)); }
+            let mut body: string = "{\"Domain\":";
+            body = str_concat(&body, &quote_json(&zone));
+            body = str_concat(&body, &",\"RecordId\":");
+            body = str_concat(&body, &rid);
+            body = str_concat(&body, &",\"SubDomain\":");
+            body = str_concat(&body, &quote_json(&sub));
+            body = str_concat(&body, &",\"RecordType\":");
+            body = str_concat(&body, &quote_json(typ));
+            body = str_concat(&body, &",\"RecordLine\":\"默认\",\"Value\":");
+            body = str_concat(&body, &quote_json(ip));
+            body = str_concat(&body, &",\"TTL\":");
+            body = str_concat(&body, &int_to_string(ttl));
+            body = str_concat(&body, &"}");
+            let wrote: Result<string, string> = dnspod_call(net, env, clock, raw, pi, &"ModifyRecord", &body);
+            match move wrote {
+                Ok(_) => { return Ok(outcome(&"updated", &old, ip, false)); }
+                Err(msg: string) => { return Err(move msg); }
+            }
+        }
+        Err(msg: string) => {
+            if str_contains(&msg, &"DomainRecordNotFound") {
+                return dnspod_create(net, env, clock, raw, pi, &zone, &sub, typ, ip, ttl, dry);
+            }
+            if str_contains(&msg, &"ResourceNotFound.NoDataOfRecord") {
+                return dnspod_create(net, env, clock, raw, pi, &zone, &sub, typ, ip, ttl, dry);
+            }
+            return Err(move msg);
+        }
+    }
+}
+
+fn dnspod_create(net: &Net, env: &Env, clock: &Clock, raw: &string, pi: int64, zone: &string, sub: &string, typ: &string, ip: &string, ttl: int64, dry: bool) -> Result<string, string> effect(net, env, clock, trap) {
+    if dry { return Ok(outcome(&"created", &"", ip, true)); }
+    let mut body: string = "{\"Domain\":";
+    body = str_concat(&body, &quote_json(zone));
+    body = str_concat(&body, &",\"SubDomain\":");
+    body = str_concat(&body, &quote_json(sub));
+    body = str_concat(&body, &",\"RecordType\":");
+    body = str_concat(&body, &quote_json(typ));
+    body = str_concat(&body, &",\"RecordLine\":\"默认\",\"Value\":");
+    body = str_concat(&body, &quote_json(ip));
+    body = str_concat(&body, &",\"TTL\":");
+    body = str_concat(&body, &int_to_string(ttl));
+    body = str_concat(&body, &"}");
+    let wrote: Result<string, string> = dnspod_call(net, env, clock, raw, pi, &"CreateRecord", &body);
+    match move wrote {
+        Ok(_) => { return Ok(outcome(&"created", &"", ip, false)); }
+        Err(msg: string) => { return Err(move msg); }
+    }
+}
+
+fn dnspod_call(net: &Net, env: &Env, clock: &Clock, raw: &string, pi: int64, action: &string, payload: &string) -> Result<string, string> effect(net, env, clock, trap) {
+    let id: Result<string, string> = must_cred(env, raw, pi, &"secret_id");
+    let key: Result<string, string> = must_cred(env, raw, pi, &"secret_key");
+    match move id {
+        Ok(secret_id: string) => {
+            match move key {
+                Ok(secret_key: string) => {
+                    let base: Result<string, string> = service_base(env, raw, pi, &"https://dnspod.tencentcloudapi.com");
+                    match move base {
+                        Ok(root: string) => {
+                            let host: string = host_of_url(&root);
+                            let now: int64 = clock_now_ms(clock);
+                            let ts: string = int_to_string(unix_secs(now));
+                            let date: string = day_of(now);
+                            let action_l: string = str_lower(action);
+                            let hash: string = sha256_hex(payload);
+                            let mut canon_h: string = "content-type:application/json; charset=utf-8\nhost:";
+                            canon_h = str_concat(&canon_h, &host);
+                            canon_h = str_concat(&canon_h, &"\nx-tc-action:");
+                            canon_h = str_concat(&canon_h, &action_l);
+                            canon_h = str_concat(&canon_h, &"\n");
+                            let mut creq: string = "POST\n/\n\n";
+                            creq = str_concat(&creq, &canon_h);
+                            creq = str_concat(&creq, &"\ncontent-type;host;x-tc-action\n");
+                            creq = str_concat(&creq, &hash);
+                            let creq_hash: string = sha256_hex(&creq);
+                            let scope: string = str_concat(&date, &"/dnspod/tc3_request");
+                            let mut sts: string = "TC3-HMAC-SHA256\n";
+                            sts = str_concat(&sts, &ts);
+                            sts = str_concat(&sts, &"\n");
+                            sts = str_concat(&sts, &scope);
+                            sts = str_concat(&sts, &"\n");
+                            sts = str_concat(&sts, &creq_hash);
+                            let secret_date_key: string = str_concat(&"TC3", &secret_key);
+                            let d1: Result<string, string> = hmac256(&utf8_hex(&secret_date_key), &date);
+                            match move d1 {
+                                Ok(k_date: string) => {
+                                    let d2: Result<string, string> = hmac256(&k_date, &"dnspod");
+                                    match move d2 {
+                                        Ok(k_service: string) => {
+                                            let d3: Result<string, string> = hmac256(&k_service, &"tc3_request");
+                                            match move d3 {
+                                                Ok(k_sign: string) => {
+                                                    let sig: Result<string, string> = hmac256(&k_sign, &sts);
+                                                    match move sig {
+                                                        Ok(signature: string) => {
+                                                            let mut auth: string = "TC3-HMAC-SHA256 Credential=";
+                                                            auth = str_concat(&auth, &secret_id);
+                                                            auth = str_concat(&auth, &"/");
+                                                            auth = str_concat(&auth, &scope);
+                                                            auth = str_concat(&auth, &", SignedHeaders=content-type;host;x-tc-action, Signature=");
+                                                            auth = str_concat(&auth, &signature);
+                                                            let mut headers: string = hdr(&"Authorization", &auth);
+                                                            headers = str_concat(&headers, &"Content-Type: application/json; charset=utf-8\n");
+                                                            headers = str_concat(&headers, &hdr(&"Host", &host));
+                                                            headers = str_concat(&headers, &hdr(&"X-TC-Action", action));
+                                                            headers = str_concat(&headers, &hdr(&"X-TC-Timestamp", &ts));
+                                                            headers = str_concat(&headers, &"X-TC-Version: 2021-03-23\n");
+                                                            let got: Result<string, string> = http_exchange(net, &"POST", &root, &headers, payload);
+                                                            match move got {
+                                                                Ok(packed: string) => {
+                                                                    let body: Result<string, string> = http_ok_body(&packed, &"dnspod");
+                                                                    match move body {
+                                                                        Ok(text: string) => {
+                                                                            let ecode: string = json_string(&text, &"Response.Error.Code");
+                                                                            if !eq(&ecode, &"") {
+                                                                                let emsg: string = json_string(&text, &"Response.Error.Message");
+                                                                                let msg: string = str_concat(&ecode, &": ");
+                                                                                return Err(str_concat(&msg, &emsg));
+                                                                            }
+                                                                            return Ok(move text);
+                                                                        }
+                                                                        Err(msg: string) => { return Err(move msg); }
+                                                                    }
+                                                                }
+                                                                Err(msg: string) => { return Err(move msg); }
+                                                            }
+                                                        }
+                                                        Err(msg: string) => { return Err(move msg); }
+                                                    }
+                                                }
+                                                Err(msg: string) => { return Err(move msg); }
+                                            }
+                                        }
+                                        Err(msg: string) => { return Err(move msg); }
+                                    }
+                                }
+                                Err(msg: string) => { return Err(move msg); }
+                            }
+                        }
+                        Err(msg: string) => { return Err(move msg); }
+                    }
+                }
+                Err(msg: string) => { return Err(move msg); }
+            }
+        }
+        Err(msg: string) => { return Err(move msg); }
+    }
+}

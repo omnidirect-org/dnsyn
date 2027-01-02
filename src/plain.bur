@@ -1,0 +1,460 @@
+use "text.bur";
+use "config.bur";
+use "wire.bur";
+use "http.bur";
+
+fn auth_bearer(token: &string) -> string effect() {
+    let value: string = str_concat(&"Bearer ", token);
+    let line: string = hdr(&"Authorization", &value);
+    return str_concat(&line, &"Accept: application/json\n");
+}
+
+fn auth_token(token: &string) -> string effect() {
+    let value: string = str_concat(&"Token ", token);
+    let line: string = hdr(&"Authorization", &value);
+    return str_concat(&line, &"Accept: application/json\n");
+}
+
+fn json_type(headers: &string) -> string effect() {
+    return str_concat(headers, &"Content-Type: application/json\n");
+}
+
+pub fn dyndns2_verify(net: &Net, env: &Env, raw: &string, pi: int64) -> Result<string, string> effect(net, env, trap) {
+    let endpoint: Result<string, string> = must_cred(env, raw, pi, &"endpoint");
+    match move endpoint {
+        Ok(url: string) => {
+            if !http_url_ok(&url) {
+                return Err("dyndns2: invalid endpoint URL");
+            }
+            let _pw: Result<string, string> = must_cred(env, raw, pi, &"password");
+            match move _pw {
+                Ok(_) => {
+                    return Ok("ok");
+                }
+                Err(msg: string) => {
+                    return Err(move msg);
+                }
+            }
+        }
+        Err(msg: string) => {
+            return Err(move msg);
+        }
+    }
+}
+
+pub fn dyndns2_update(net: &Net, env: &Env, raw: &string, pi: int64, ei: int64, typ: &string, ip: &string, dry: bool) -> Result<string, string> effect(net, env, trap) {
+    let ready: Result<string, string> = dyndns2_verify(net, env, raw, pi);
+    match move ready {
+        Ok(_) => {}
+        Err(msg: string) => {
+            return Err(move msg);
+        }
+    }
+    if dry {
+        return Ok(outcome(&"updated", &"", ip, true));
+    }
+    let endpoint: Result<string, string> = must_cred(env, raw, pi, &"endpoint");
+    let password: Result<string, string> = must_cred(env, raw, pi, &"password");
+    let user: Result<string, string> = cred(env, raw, pi, &"username");
+    match move endpoint {
+        Ok(base: string) => {
+            match move password {
+                Ok(pw: string) => {
+                    match move user {
+                        Ok(username: string) => {
+                            let domain: string = entry_field(raw, ei, &"name");
+                            let mut param: string = option_field(raw, ei, &"ip_param");
+                            if eq(&param, &"") {
+                                param = "myip";
+                            }
+                            let mut url: string = str_concat(&base, &"");
+                            if !str_contains(&base, &"?") {
+                                url = str_concat(&url, &"?");
+                            } else {
+                                url = str_concat(&url, &"&");
+                            }
+                            url = str_concat(&url, &"hostname=");
+                            url = str_concat(&url, &url_encode(&domain));
+                            url = str_concat(&url, &"&");
+                            url = str_concat(&url, &url_encode(&param));
+                            url = str_concat(&url, &"=");
+                            url = str_concat(&url, &url_encode(ip));
+                            let mut headers: string = "";
+                            if eq(&username, &"") {
+                                headers = hdr(&"Authorization", &str_concat(&"Bearer ", &pw));
+                            } else {
+                                let pair: string = str_concat(&username, &":");
+                                let pair2: string = str_concat(&pair, &pw);
+                                let encoded: Result<string, string> = b64_encode_hex(&utf8_hex(&pair2));
+                                match move encoded {
+                                    Ok(b64: string) => {
+                                        headers = hdr(&"Authorization", &str_concat(&"Basic ", &b64));
+                                    }
+                                    Err(msg: string) => {
+                                        return Err(move msg);
+                                    }
+                                }
+                            }
+                            let got: Result<string, string> = http_exchange(net, &"GET", &url, &headers, &"");
+                            match move got {
+                                Ok(packed: string) => {
+                                    let body: Result<string, string> = http_ok_body(&packed, &"dyndns2");
+                                    match move body {
+                                        Ok(text: string) => {
+                                            let code: string = first_word(&text);
+                                            if eq(&code, &"nochg") {
+                                                return Ok(outcome(&"skipped", ip, ip, false));
+                                            }
+                                            if eq(&code, &"good") {
+                                                return Ok(outcome(&"updated", &"", ip, false));
+                                            }
+                                            if eq(&code, &"ok") {
+                                                return Ok(outcome(&"updated", &"", ip, false));
+                                            }
+                                            if eq(&code, &"") {
+                                                return Err("dyndns2: empty response");
+                                            }
+                                            return Err("dyndns2 error response");
+                                        }
+                                        Err(msg: string) => {
+                                            return Err(move msg);
+                                        }
+                                    }
+                                }
+                                Err(msg: string) => {
+                                    return Err(move msg);
+                                }
+                            }
+                        }
+                        Err(msg: string) => {
+                            return Err(move msg);
+                        }
+                    }
+                }
+                Err(msg: string) => {
+                    return Err(move msg);
+                }
+            }
+        }
+        Err(msg: string) => {
+            return Err(move msg);
+        }
+    }
+}
+
+pub fn dynv6_verify(net: &Net, env: &Env, raw: &string, pi: int64) -> Result<string, string> effect(net, env, trap) {
+    let token: Result<string, string> = must_cred(env, raw, pi, &"token");
+    match move token {
+        Ok(_) => {
+            return Ok("ok");
+        }
+        Err(msg: string) => {
+            return Err(move msg);
+        }
+    }
+}
+
+pub fn dynv6_update(net: &Net, env: &Env, raw: &string, pi: int64, ei: int64, typ: &string, ip: &string, dry: bool) -> Result<string, string> effect(net, env, trap) {
+    let token: Result<string, string> = must_cred(env, raw, pi, &"token");
+    match move token {
+        Ok(tok: string) => {
+            if dry {
+                return Ok(outcome(&"updated", &"", ip, true));
+            }
+            let base: Result<string, string> = service_base(env, raw, pi, &"https://dynv6.com/api/update");
+            match move base {
+                Ok(root: string) => {
+                    let domain: string = normalize_name(&entry_field(raw, ei, &"name"));
+                    let mut url: string = str_concat(&root, &"?hostname=");
+                    url = str_concat(&url, &url_encode(&domain));
+                    url = str_concat(&url, &"&token=");
+                    url = str_concat(&url, &url_encode(&tok));
+                    if eq(typ, &"AAAA") {
+                        url = str_concat(&url, &"&ipv6=");
+                    } else {
+                        url = str_concat(&url, &"&ipv4=");
+                    }
+                    url = str_concat(&url, &url_encode(ip));
+                    let got: Result<string, string> = http_exchange(net, &"GET", &url, &"", &"");
+                    match move got {
+                        Ok(packed: string) => {
+                            let body: Result<string, string> = http_ok_body(&packed, &"dynv6");
+                            match move body {
+                                Ok(_) => {
+                                    return Ok(outcome(&"updated", &"", ip, false));
+                                }
+                                Err(msg: string) => {
+                                    return Err(move msg);
+                                }
+                            }
+                        }
+                        Err(msg: string) => {
+                            return Err(move msg);
+                        }
+                    }
+                }
+                Err(msg: string) => {
+                    return Err(move msg);
+                }
+            }
+        }
+        Err(msg: string) => {
+            return Err(move msg);
+        }
+    }
+}
+
+pub fn namecheap_verify(net: &Net, env: &Env, raw: &string, pi: int64) -> Result<string, string> effect(net, env, trap) {
+    let pw: Result<string, string> = must_cred(env, raw, pi, &"password");
+    match move pw {
+        Ok(_) => {
+            return Ok("ok");
+        }
+        Err(msg: string) => {
+            return Err(move msg);
+        }
+    }
+}
+
+pub fn namecheap_update(net: &Net, env: &Env, raw: &string, pi: int64, ei: int64, typ: &string, ip: &string, dry: bool) -> Result<string, string> effect(net, env, trap) {
+    if eq(typ, &"AAAA") {
+        return Err("namecheap dynamic DNS endpoint only supports A records");
+    }
+    let pw: Result<string, string> = must_cred(env, raw, pi, &"password");
+    match move pw {
+        Ok(password: string) => {
+            if dry {
+                return Ok(outcome(&"updated", &"", ip, true));
+            }
+            let domain: string = entry_field(raw, ei, &"name");
+            let zone_in: string = entry_field(raw, ei, &"zone");
+            let sub: string = host_of(&domain, &zone_in);
+            let zone: string = resolved_zone(&domain, &zone_in);
+            let base: Result<string, string> = service_base(env, raw, pi, &"https://dynamicdns.park-your-domain.com/update");
+            match move base {
+                Ok(root: string) => {
+                    let mut url: string = str_concat(&root, &"?host=");
+                    url = str_concat(&url, &url_encode(&sub));
+                    url = str_concat(&url, &"&domain=");
+                    url = str_concat(&url, &url_encode(&zone));
+                    url = str_concat(&url, &"&password=");
+                    url = str_concat(&url, &url_encode(&password));
+                    url = str_concat(&url, &"&ip=");
+                    url = str_concat(&url, &url_encode(ip));
+                    let got: Result<string, string> = http_exchange(net, &"GET", &url, &"", &"");
+                    match move got {
+                        Ok(packed: string) => {
+                            let status: int64 = packed_status(&packed);
+                            let body: string = packed_body(&packed);
+                            if status != 200 {
+                                return Err("namecheap HTTP error");
+                            }
+                            let err_count: string = xml_text(&body, &"ErrCount");
+                            if eq(&err_count, &"") {
+                                return Err("namecheap parse XML");
+                            }
+                            if !eq(&err_count, &"0") {
+                                let err1: string = xml_text(&body, &"Err1");
+                                let msg: string = str_concat(&"namecheap error: ", &err1);
+                                return Err(move msg);
+                            }
+                            return Ok(outcome(&"updated", &"", ip, false));
+                        }
+                        Err(msg: string) => {
+                            return Err(move msg);
+                        }
+                    }
+                }
+                Err(msg: string) => {
+                    return Err(move msg);
+                }
+            }
+        }
+        Err(msg: string) => {
+            return Err(move msg);
+        }
+    }
+}
+
+pub fn desec_verify(net: &Net, env: &Env, raw: &string, pi: int64) -> Result<string, string> effect(net, env, trap) {
+    let token: Result<string, string> = must_cred(env, raw, pi, &"token");
+    match move token {
+        Ok(tok: string) => {
+            let base: Result<string, string> = service_base(env, raw, pi, &"https://desec.io/api/v1");
+            match move base {
+                Ok(root: string) => {
+                    let url: string = str_concat(&root, &"/domains/");
+                    let headers: string = auth_token(&tok);
+                    let got: Result<string, string> = http_exchange(net, &"GET", &url, &headers, &"");
+                    match move got {
+                        Ok(packed: string) => {
+                            let body: Result<string, string> = http_ok_body(&packed, &"desec verify");
+                            match move body {
+                                Ok(_) => {
+                                    return Ok("ok");
+                                }
+                                Err(msg: string) => {
+                                    return Err(move msg);
+                                }
+                            }
+                        }
+                        Err(msg: string) => {
+                            return Err(move msg);
+                        }
+                    }
+                }
+                Err(msg: string) => {
+                    return Err(move msg);
+                }
+            }
+        }
+        Err(msg: string) => {
+            return Err(move msg);
+        }
+    }
+}
+
+pub fn desec_update(net: &Net, env: &Env, raw: &string, pi: int64, ei: int64, typ: &string, ip: &string, dry: bool) -> Result<string, string> effect(net, env, trap) {
+    let token: Result<string, string> = must_cred(env, raw, pi, &"token");
+    match move token {
+        Ok(tok: string) => {
+            let base: Result<string, string> = service_base(env, raw, pi, &"https://desec.io/api/v1");
+            match move base {
+                Ok(root: string) => {
+                    let domain: string = entry_field(raw, ei, &"name");
+                    let zone_in: string = entry_field(raw, ei, &"zone");
+                    let mut sub: string = host_of(&domain, &zone_in);
+                    let zone: string = resolved_zone(&domain, &zone_in);
+                    if eq(&sub, &"@") {
+                        sub = "";
+                    }
+                    let ttl_raw: int64 = entry_ttl_raw(raw, ei);
+                    let ttl: int64 = effective_ttl(raw, ei, 3600);
+                    let mut sub_path: string = "@";
+                    if !eq(&sub, &"") {
+                        sub_path = url_encode(&sub);
+                    }
+                    let mut url: string = str_concat(&root, &"/domains/");
+                    url = str_concat(&url, &url_encode(&zone));
+                    url = str_concat(&url, &"/rrsets/");
+                    url = str_concat(&url, &sub_path);
+                    url = str_concat(&url, &"/");
+                    url = str_concat(&url, &url_encode(typ));
+                    url = str_concat(&url, &"/");
+                    let headers: string = auth_token(&tok);
+                    let got: Result<string, string> = http_exchange(net, &"GET", &url, &headers, &"");
+                    match move got {
+                        Ok(packed: string) => {
+                            let status: int64 = packed_status(&packed);
+                            let body: string = packed_body(&packed);
+                            if status != 404 {
+                                if status < 200 {
+                                    return Err("desec get rrset");
+                                }
+                                if status >= 300 {
+                                    return Err("desec get rrset");
+                                }
+                            }
+                            let mut old: string = "";
+                            let mut exists: bool = false;
+                            if status != 404 {
+                                old = json_string(&body, &"records.0");
+                                if !eq(&old, &"") {
+                                    exists = true;
+                                }
+                            }
+                            if exists {
+                                let old_ttl_s: string = json_string(&body, &"ttl");
+                                let old_ttl_o: Option<int64> = string_to_int(&old_ttl_s);
+                                let mut same_ttl: bool = ttl_raw == 0;
+                                match move old_ttl_o {
+                                    Some(old_ttl: int64) => {
+                                        if old_ttl == ttl {
+                                            same_ttl = true;
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                if eq(&old, ip) {
+                                    if same_ttl {
+                                        return Ok(outcome(&"skipped", &old, ip, dry));
+                                    }
+                                }
+                                if dry {
+                                    return Ok(outcome(&"updated", &old, ip, true));
+                                }
+                                let ttl_s: string = int_to_string(ttl);
+                                let mut payload: string = "{\"records\":[";
+                                payload = str_concat(&payload, &quote_json(ip));
+                                payload = str_concat(&payload, &"],\"ttl\":");
+                                payload = str_concat(&payload, &ttl_s);
+                                payload = str_concat(&payload, &"}");
+                                let wh: string = json_type(&headers);
+                                let put: Result<string, string> = http_exchange(net, &"PUT", &url, &wh, &payload);
+                                match move put {
+                                    Ok(pp: string) => {
+                                        let done: Result<string, string> = http_ok_body(&pp, &"desec update rrset");
+                                        match move done {
+                                            Ok(_) => {
+                                                return Ok(outcome(&"updated", &old, ip, false));
+                                            }
+                                            Err(msg: string) => {
+                                                return Err(move msg);
+                                            }
+                                        }
+                                    }
+                                    Err(msg: string) => {
+                                        return Err(move msg);
+                                    }
+                                }
+                            }
+                            if dry {
+                                return Ok(outcome(&"created", &"", ip, true));
+                            }
+                            let mut create: string = str_concat(&root, &"/domains/");
+                            create = str_concat(&create, &url_encode(&zone));
+                            create = str_concat(&create, &"/rrsets/");
+                            let ttl_s: string = int_to_string(ttl);
+                            let mut payload: string = "{\"subname\":";
+                            payload = str_concat(&payload, &quote_json(&sub));
+                            payload = str_concat(&payload, &",\"type\":");
+                            payload = str_concat(&payload, &quote_json(typ));
+                            payload = str_concat(&payload, &",\"ttl\":");
+                            payload = str_concat(&payload, &ttl_s);
+                            payload = str_concat(&payload, &",\"records\":[");
+                            payload = str_concat(&payload, &quote_json(ip));
+                            payload = str_concat(&payload, &"]}");
+                            let wh: string = json_type(&headers);
+                            let post: Result<string, string> = http_exchange(net, &"POST", &create, &wh, &payload);
+                            match move post {
+                                Ok(pp: string) => {
+                                    let done: Result<string, string> = http_ok_body(&pp, &"desec create rrset");
+                                    match move done {
+                                        Ok(_) => {
+                                            return Ok(outcome(&"created", &"", ip, false));
+                                        }
+                                        Err(msg: string) => {
+                                            return Err(move msg);
+                                        }
+                                    }
+                                }
+                                Err(msg: string) => {
+                                    return Err(move msg);
+                                }
+                            }
+                        }
+                        Err(msg: string) => {
+                            return Err(move msg);
+                        }
+                    }
+                }
+                Err(msg: string) => {
+                    return Err(move msg);
+                }
+            }
+        }
+        Err(msg: string) => {
+            return Err(move msg);
+        }
+    }
+}

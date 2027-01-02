@@ -1,0 +1,567 @@
+use "text.bur";
+use "config.bur";
+use "wire.bur";
+use "http.bur";
+
+fn url_host(url: &string) -> string effect(trap) {
+    let mut rest: string = str_concat(url, &"");
+    if has_prefix(&rest, &"https://") {
+        rest = strip_prefix(&rest, &"https://");
+    } else {
+        if has_prefix(&rest, &"http://") {
+            rest = strip_prefix(&rest, &"http://");
+        }
+    }
+    let slash: Option<int64> = str_find(&rest, &"/");
+    match move slash {
+        Some(i: int64) => {
+            return str_slice(&rest, 0, i);
+        }
+        None => {
+            return rest;
+        }
+    }
+}
+
+fn hmac256(key_hex: &string, data: &string) -> Result<string, string> effect() {
+    let raw: string = utf8_hex(data);
+    return hmac_sha256(key_hex, &raw);
+}
+
+fn xml_esc(s: &string) -> string effect() {
+    let a: string = str_replace(s, &"&", &"&amp;");
+    let b: string = str_replace(&a, &"<", &"&lt;");
+    let c: string = str_replace(&b, &">", &"&gt;");
+    let d: string = str_replace(&c, &"\"", &"&quot;");
+    return str_replace(&d, &"'", &"&apos;");
+}
+
+fn huawei_region(env: &Env, raw: &string, pi: int64) -> Result<string, string> effect(env, trap) {
+    let got: Result<string, string> = cred(env, raw, pi, &"region");
+    match move got {
+        Ok(v: string) => {
+            let t: string = str_trim(&v);
+            if eq(&t, &"") {
+                return Ok("cn-north-4");
+            }
+            return Ok(move t);
+        }
+        Err(msg: string) => {
+            return Err(move msg);
+        }
+    }
+}
+
+fn huawei_call(net: &Net, env: &Env, clock: &Clock, raw: &string, pi: int64, method: &string, path: &string, query: &string, body: &string) -> Result<string, string> effect(net, env, clock, trap) {
+    let ak: Result<string, string> = must_cred(env, raw, pi, &"access_key");
+    let sk: Result<string, string> = must_cred(env, raw, pi, &"secret_key");
+    match move ak {
+        Ok(key_id: string) => {
+            match move sk {
+                Ok(secret: string) => {
+                    let region: Result<string, string> = huawei_region(env, raw, pi);
+                    match move region {
+                        Ok(reg: string) => {
+                            let mut def: string = "https://dns.";
+                            def = str_concat(&def, &reg);
+                            def = str_concat(&def, &".myhuaweicloud.com");
+                            let base: Result<string, string> = service_base(env, raw, pi, &def);
+                            match move base {
+                                Ok(root: string) => {
+                                    let host: string = url_host(&root);
+                                    let stamp: string = amz_stamp(clock_now_ms(clock));
+                                    let mut canon_path: string = str_concat(path, &"");
+                                    if !has_suffix(&canon_path, &"/") {
+                                        canon_path = str_concat(&canon_path, &"/");
+                                    }
+                                    let hash: string = sha256_hex(body);
+                                    let mut heads: string = "host:";
+                                    heads = str_concat(&heads, &host);
+                                    heads = str_concat(&heads, &"\nx-sdk-date:");
+                                    heads = str_concat(&heads, &stamp);
+                                    heads = str_concat(&heads, &"\n");
+                                    let signed: string = "host;x-sdk-date";
+                                    let mut creq: string = str_concat(method, &"\n");
+                                    creq = str_concat(&creq, &canon_path);
+                                    creq = str_concat(&creq, &"\n");
+                                    creq = str_concat(&creq, query);
+                                    creq = str_concat(&creq, &"\n");
+                                    creq = str_concat(&creq, &heads);
+                                    creq = str_concat(&creq, &"\n");
+                                    creq = str_concat(&creq, &signed);
+                                    creq = str_concat(&creq, &"\n");
+                                    creq = str_concat(&creq, &hash);
+                                    let req_hash: string = sha256_hex(&creq);
+                                    let mut sts: string = "SDK-HMAC-SHA256\n";
+                                    sts = str_concat(&sts, &stamp);
+                                    sts = str_concat(&sts, &"\n");
+                                    sts = str_concat(&sts, &req_hash);
+                                    let mac: Result<string, string> = hmac256(&utf8_hex(&secret), &sts);
+                                    match move mac {
+                                        Ok(sig: string) => {
+                                            let mut auth: string = "SDK-HMAC-SHA256 Access=";
+                                            auth = str_concat(&auth, &key_id);
+                                            auth = str_concat(&auth, &", SignedHeaders=");
+                                            auth = str_concat(&auth, &signed);
+                                            auth = str_concat(&auth, &", Signature=");
+                                            auth = str_concat(&auth, &sig);
+                                            let mut hdrs: string = hdr(&"Host", &host);
+                                            hdrs = str_concat(&hdrs, &hdr(&"X-Sdk-Date", &stamp));
+                                            hdrs = str_concat(&hdrs, &hdr(&"Authorization", &auth));
+                                            hdrs = str_concat(&hdrs, &hdr(&"Accept", &"application/json"));
+                                            if !eq(body, &"") {
+                                                hdrs = str_concat(&hdrs, &hdr(&"Content-Type", &"application/json"));
+                                            }
+                                            let mut url: string = str_concat(&root, path);
+                                            if !eq(query, &"") {
+                                                url = str_concat(&url, &"?");
+                                                url = str_concat(&url, query);
+                                            }
+                                            let got: Result<string, string> = http_exchange(net, method, &url, &hdrs, body);
+                                            match move got {
+                                                Ok(packed: string) => {
+                                                    return http_ok_body(&packed, &"huaweicloud");
+                                                }
+                                                Err(msg: string) => {
+                                                    return Err(move msg);
+                                                }
+                                            }
+                                        }
+                                        Err(msg: string) => {
+                                            return Err(move msg);
+                                        }
+                                    }
+                                }
+                                Err(msg: string) => {
+                                    return Err(move msg);
+                                }
+                            }
+                        }
+                        Err(msg: string) => {
+                            return Err(move msg);
+                        }
+                    }
+                }
+                Err(msg: string) => {
+                    return Err(move msg);
+                }
+            }
+        }
+        Err(msg: string) => {
+            return Err(move msg);
+        }
+    }
+}
+
+pub fn huawei_verify(net: &Net, env: &Env, clock: &Clock, raw: &string, pi: int64) -> Result<string, string> effect(net, env, clock, trap) {
+    let got: Result<string, string> = huawei_call(net, env, clock, raw, pi, &"GET", &"/v2/zones", &"limit=1", &"");
+    match move got {
+        Ok(_) => {
+            return Ok("ok");
+        }
+        Err(msg: string) => {
+            let wrapped: string = str_concat(&"huaweicloud verify: ", &msg);
+            return Err(move wrapped);
+        }
+    }
+}
+
+fn huawei_body(name: &string, typ: &string, ttl: int64, ip: &string) -> string effect() {
+    let mut o: string = "{\"name\":";
+    o = str_concat(&o, &quote_json(name));
+    o = str_concat(&o, &",\"type\":");
+    o = str_concat(&o, &quote_json(typ));
+    o = str_concat(&o, &",\"ttl\":");
+    o = str_concat(&o, &int_to_string(ttl));
+    o = str_concat(&o, &",\"records\":[");
+    o = str_concat(&o, &quote_json(ip));
+    o = str_concat(&o, &"]}");
+    return o;
+}
+
+pub fn huawei_update(net: &Net, env: &Env, clock: &Clock, raw: &string, pi: int64, ei: int64, typ: &string, ip: &string, dry: bool) -> Result<string, string> effect(net, env, clock, trap) {
+    let domain: string = normalize_name(&entry_field(raw, ei, &"name"));
+    let zone: string = resolved_zone(&domain, &entry_field(raw, ei, &"zone"));
+    let mut zone_fqdn: string = str_concat(&zone, &".");
+    let mut fqdn: string = str_concat(&domain, &".");
+    let ttl: int64 = effective_ttl(raw, ei, 300);
+    let raw_ttl: int64 = entry_ttl_raw(raw, ei);
+    let preset: string = str_trim(&option_field(raw, ei, &"zone_id"));
+    let mut zone_id: string = str_concat(&preset, &"");
+    if eq(&zone_id, &"") {
+        let q: string = str_concat(&"name=", &url_encode(&zone_fqdn));
+        let listed: Result<string, string> = huawei_call(net, env, clock, raw, pi, &"GET", &"/v2/zones", &q, &"");
+        match move listed {
+            Ok(text: string) => {
+                let n: int64 = json_count(&text, &"zones");
+                let mut i: int64 = 0;
+                while i < n {
+                    let base: string = index_path(&"zones", i);
+                    let name: string = json_string(&text, &str_concat(&base, &".name"));
+                    if eqi(&name, &zone_fqdn) {
+                        zone_id = json_string(&text, &str_concat(&base, &".id"));
+                        i = n;
+                    }
+                    if i < n {
+                        i = i + 1;
+                    }
+                }
+            }
+            Err(msg: string) => {
+                return Err(str_concat(&"huaweicloud lookup zone: ", &msg));
+            }
+        }
+    }
+    if eq(&zone_id, &"") {
+        return Err(str_concat(&"huaweicloud zone not found ", &zone));
+    }
+    let mut query: string = "name=";
+    query = str_concat(&query, &url_encode(&fqdn));
+    query = str_concat(&query, &"&type=");
+    query = str_concat(&query, &url_encode(typ));
+    let path: string = str_concat(&"/v2/zones/", &url_encode(&zone_id));
+    let list_path: string = str_concat(&path, &"/recordsets");
+    let listed: Result<string, string> = huawei_call(net, env, clock, raw, pi, &"GET", &list_path, &query, &"");
+    match move listed {
+        Ok(text: string) => {
+            let n: int64 = json_count(&text, &"recordsets");
+            let mut found: bool = false;
+            let mut rid: string = "";
+            let mut old: string = "";
+            let mut old_ttl: int64 = 0;
+            let mut i: int64 = 0;
+            while i < n {
+                let base: string = index_path(&"recordsets", i);
+                let name: string = json_string(&text, &str_concat(&base, &".name"));
+                let kind: string = json_string(&text, &str_concat(&base, &".type"));
+                if eqi(&name, &fqdn) {
+                    if eq(&kind, typ) {
+                        found = true;
+                        rid = json_string(&text, &str_concat(&base, &".id"));
+                        old = json_string(&text, &str_concat(&base, &".records.0"));
+                        let ttl_txt: string = json_string(&text, &str_concat(&base, &".ttl"));
+                        let parsed: Option<int64> = string_to_int(&ttl_txt);
+                        match move parsed {
+                            Some(v: int64) => {
+                                old_ttl = v;
+                            }
+                            None => {
+                                old_ttl = 0;
+                            }
+                        }
+                        i = n;
+                    }
+                }
+                if i < n {
+                    i = i + 1;
+                }
+            }
+            let body: string = huawei_body(&fqdn, typ, ttl, ip);
+            if !found {
+                if dry {
+                    return Ok(outcome(&"created", &"", ip, true));
+                }
+                let made: Result<string, string> = huawei_call(net, env, clock, raw, pi, &"POST", &list_path, &"", &body);
+                match move made {
+                    Ok(_) => {
+                        return Ok(outcome(&"created", &"", ip, false));
+                    }
+                    Err(msg: string) => {
+                        return Err(str_concat(&"huaweicloud create recordset: ", &msg));
+                    }
+                }
+            }
+            let mut same: bool = raw_ttl == 0;
+            if old_ttl == ttl {
+                same = true;
+            }
+            if eq(&old, ip) {
+                if same {
+                    return Ok(outcome(&"skipped", &old, ip, dry));
+                }
+            }
+            if dry {
+                return Ok(outcome(&"updated", &old, ip, true));
+            }
+            let upd: string = str_concat(&list_path, &"/");
+            let upd_path: string = str_concat(&upd, &url_encode(&rid));
+            let wrote: Result<string, string> = huawei_call(net, env, clock, raw, pi, &"PUT", &upd_path, &"", &body);
+            match move wrote {
+                Ok(_) => {
+                    return Ok(outcome(&"updated", &old, ip, false));
+                }
+                Err(msg: string) => {
+                    return Err(str_concat(&"huaweicloud update recordset: ", &msg));
+                }
+            }
+        }
+        Err(msg: string) => {
+            return Err(str_concat(&"huaweicloud list recordsets: ", &msg));
+        }
+    }
+}
+
+fn aws_call(net: &Net, env: &Env, clock: &Clock, raw: &string, pi: int64, method: &string, path: &string, query: &string, body: &string, content_type: &string) -> Result<string, string> effect(net, env, clock, trap) {
+    let ak: Result<string, string> = must_cred(env, raw, pi, &"access_key_id");
+    let sk: Result<string, string> = must_cred(env, raw, pi, &"secret_access_key");
+    match move ak {
+        Ok(key_id: string) => {
+            match move sk {
+                Ok(secret: string) => {
+                    let token_res: Result<string, string> = cred(env, raw, pi, &"session_token");
+                    match move token_res {
+                        Ok(token: string) => {
+                            let base: Result<string, string> = service_base(env, raw, pi, &"https://route53.amazonaws.com");
+                            match move base {
+                                Ok(root: string) => {
+                                    let host: string = url_host(&root);
+                                    let stamp: string = amz_stamp(clock_now_ms(clock));
+                                    let day: string = amz_day(&stamp);
+                                    let hash: string = sha256_hex(body);
+                                    let mut heads: string = "host:";
+                                    heads = str_concat(&heads, &host);
+                                    heads = str_concat(&heads, &"\nx-amz-content-sha256:");
+                                    heads = str_concat(&heads, &hash);
+                                    heads = str_concat(&heads, &"\nx-amz-date:");
+                                    heads = str_concat(&heads, &stamp);
+                                    heads = str_concat(&heads, &"\n");
+                                    let mut signed: string = "host;x-amz-content-sha256;x-amz-date";
+                                    let tok: string = str_trim(&token);
+                                    if !eq(&tok, &"") {
+                                        heads = str_concat(&heads, &"x-amz-security-token:");
+                                        heads = str_concat(&heads, &tok);
+                                        heads = str_concat(&heads, &"\n");
+                                        signed = str_concat(&signed, &";x-amz-security-token");
+                                    }
+                                    let mut canon_path: string = str_concat(path, &"");
+                                    if eq(&canon_path, &"") {
+                                        canon_path = "/";
+                                    }
+                                    let mut creq: string = str_concat(method, &"\n");
+                                    creq = str_concat(&creq, &canon_path);
+                                    creq = str_concat(&creq, &"\n");
+                                    creq = str_concat(&creq, query);
+                                    creq = str_concat(&creq, &"\n");
+                                    creq = str_concat(&creq, &heads);
+                                    creq = str_concat(&creq, &"\n");
+                                    creq = str_concat(&creq, &signed);
+                                    creq = str_concat(&creq, &"\n");
+                                    creq = str_concat(&creq, &hash);
+                                    let scope: string = str_concat(&day, &"/us-east-1/route53/aws4_request");
+                                    let req_hash: string = sha256_hex(&creq);
+                                    let mut sts: string = "AWS4-HMAC-SHA256\n";
+                                    sts = str_concat(&sts, &stamp);
+                                    sts = str_concat(&sts, &"\n");
+                                    sts = str_concat(&sts, &scope);
+                                    sts = str_concat(&sts, &"\n");
+                                    sts = str_concat(&sts, &req_hash);
+                                    let seed: string = str_concat(&"AWS4", &secret);
+                                    let k0: Result<string, string> = hmac256(&utf8_hex(&seed), &day);
+                                    match move k0 {
+                                        Ok(k_date: string) => {
+                                            let k1: Result<string, string> = hmac256(&k_date, &"us-east-1");
+                                            match move k1 {
+                                                Ok(k_region: string) => {
+                                                    let k2: Result<string, string> = hmac256(&k_region, &"route53");
+                                                    match move k2 {
+                                                        Ok(k_service: string) => {
+                                                            let k3: Result<string, string> = hmac256(&k_service, &"aws4_request");
+                                                            match move k3 {
+                                                                Ok(k_sign: string) => {
+                                                                    let mac: Result<string, string> = hmac256(&k_sign, &sts);
+                                                                    match move mac {
+                                                                        Ok(sig: string) => {
+                                                                            let mut auth: string = "AWS4-HMAC-SHA256 Credential=";
+                                                                            auth = str_concat(&auth, &key_id);
+                                                                            auth = str_concat(&auth, &"/");
+                                                                            auth = str_concat(&auth, &scope);
+                                                                            auth = str_concat(&auth, &", SignedHeaders=");
+                                                                            auth = str_concat(&auth, &signed);
+                                                                            auth = str_concat(&auth, &", Signature=");
+                                                                            auth = str_concat(&auth, &sig);
+                                                                            let mut hdrs: string = hdr(&"Host", &host);
+                                                                            hdrs = str_concat(&hdrs, &hdr(&"X-Amz-Date", &stamp));
+                                                                            hdrs = str_concat(&hdrs, &hdr(&"X-Amz-Content-Sha256", &hash));
+                                                                            hdrs = str_concat(&hdrs, &hdr(&"Authorization", &auth));
+                                                                            if !eq(&tok, &"") {
+                                                                                hdrs = str_concat(&hdrs, &hdr(&"X-Amz-Security-Token", &tok));
+                                                                            }
+                                                                            if !eq(content_type, &"") {
+                                                                                hdrs = str_concat(&hdrs, &hdr(content_type, &"application/xml"));
+                                                                            }
+                                                                            let mut url: string = str_concat(&root, path);
+                                                                            if !eq(query, &"") {
+                                                                                url = str_concat(&url, &"?");
+                                                                                url = str_concat(&url, query);
+                                                                            }
+                                                                            let got: Result<string, string> = http_exchange(net, method, &url, &hdrs, body);
+                                                                            match move got {
+                                                                                Ok(packed: string) => {
+                                                                                    return http_ok_body(&packed, &"route53");
+                                                                                }
+                                                                                Err(msg: string) => {
+                                                                                    return Err(move msg);
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                        Err(msg: string) => {
+                                                                            return Err(move msg);
+                                                                        }
+                                                                    }
+                                                                }
+                                                                Err(msg: string) => {
+                                                                    return Err(move msg);
+                                                                }
+                                                            }
+                                                        }
+                                                        Err(msg: string) => {
+                                                            return Err(move msg);
+                                                        }
+                                                    }
+                                                }
+                                                Err(msg: string) => {
+                                                    return Err(move msg);
+                                                }
+                                            }
+                                        }
+                                        Err(msg: string) => {
+                                            return Err(move msg);
+                                        }
+                                    }
+                                }
+                                Err(msg: string) => {
+                                    return Err(move msg);
+                                }
+                            }
+                        }
+                        Err(msg: string) => {
+                            return Err(move msg);
+                        }
+                    }
+                }
+                Err(msg: string) => {
+                    return Err(move msg);
+                }
+            }
+        }
+        Err(msg: string) => {
+            return Err(move msg);
+        }
+    }
+}
+
+fn zone_clean(raw_id: &string) -> string effect(trap) {
+    let t: string = str_trim(raw_id);
+    if has_prefix(&t, &"/hostedzone/") {
+        return strip_prefix(&t, &"/hostedzone/");
+    }
+    return t;
+}
+
+pub fn route53_verify(net: &Net, env: &Env, clock: &Clock, raw: &string, pi: int64) -> Result<string, string> effect(net, env, clock, trap) {
+    let id_res: Result<string, string> = must_cred(env, raw, pi, &"hosted_zone_id");
+    match move id_res {
+        Ok(id0: string) => {
+            let id: string = zone_clean(&id0);
+            let path: string = str_concat(&"/2013-04-01/hostedzone/", &url_encode(&id));
+            let got: Result<string, string> = aws_call(net, env, clock, raw, pi, &"GET", &path, &"", &"", &"");
+            match move got {
+                Ok(_) => {
+                    return Ok("ok");
+                }
+                Err(msg: string) => {
+                    return Err(str_concat(&"route53 verify: ", &msg));
+                }
+            }
+        }
+        Err(msg: string) => {
+            return Err(move msg);
+        }
+    }
+}
+
+fn route_xml(name: &string, typ: &string, ttl: int64, ip: &string) -> string effect() {
+    let mut x: string = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ChangeResourceRecordSetsRequest xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\">\n  <ChangeBatch>\n    <Changes>\n      <Change>\n        <Action>UPSERT</Action>\n        <ResourceRecordSet>\n          <Name>";
+    x = str_concat(&x, &xml_esc(name));
+    x = str_concat(&x, &"</Name>\n          <Type>");
+    x = str_concat(&x, &xml_esc(typ));
+    x = str_concat(&x, &"</Type>\n          <TTL>");
+    x = str_concat(&x, &int_to_string(ttl));
+    x = str_concat(&x, &"</TTL>\n          <ResourceRecords>\n            <ResourceRecord><Value>");
+    x = str_concat(&x, &xml_esc(ip));
+    x = str_concat(&x, &"</Value></ResourceRecord>\n          </ResourceRecords>\n        </ResourceRecordSet>\n      </Change>\n    </Changes>\n  </ChangeBatch>\n</ChangeResourceRecordSetsRequest>");
+    return x;
+}
+
+pub fn route53_update(net: &Net, env: &Env, clock: &Clock, raw: &string, pi: int64, ei: int64, typ: &string, ip: &string, dry: bool) -> Result<string, string> effect(net, env, clock, trap) {
+    let id_res: Result<string, string> = must_cred(env, raw, pi, &"hosted_zone_id");
+    match move id_res {
+        Ok(id0: string) => {
+            let id: string = zone_clean(&id0);
+            let domain: string = normalize_name(&entry_field(raw, ei, &"name"));
+            let mut fqdn: string = str_concat(&domain, &".");
+            let ttl: int64 = effective_ttl(raw, ei, 300);
+            let raw_ttl: int64 = entry_ttl_raw(raw, ei);
+            let mut query: string = "maxitems=1&name=";
+            query = str_concat(&query, &url_encode(&fqdn));
+            query = str_concat(&query, &"&type=");
+            query = str_concat(&query, &url_encode(typ));
+            let path: string = str_concat(&"/2013-04-01/hostedzone/", &url_encode(&id));
+            let list_path: string = str_concat(&path, &"/rrset");
+            let listed: Result<string, string> = aws_call(net, env, clock, raw, pi, &"GET", &list_path, &query, &"", &"");
+            match move listed {
+                Ok(text: string) => {
+                    let name: string = xml_text(&text, &"Name");
+                    let kind: string = xml_text(&text, &"Type");
+                    let value: string = xml_text(&text, &"Value");
+                    let ttl_txt: string = xml_text(&text, &"TTL");
+                    let mut action: string = "created";
+                    let mut old: string = "";
+                    if eqi(&name, &fqdn) {
+                        if eq(&kind, typ) {
+                            if !eq(&value, &"") {
+                                old = str_concat(&value, &"");
+                                action = "updated";
+                                let mut same: bool = raw_ttl == 0;
+                                let parsed: Option<int64> = string_to_int(&ttl_txt);
+                                match move parsed {
+                                    Some(v: int64) => {
+                                        if v == ttl {
+                                            same = true;
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                if eq(&old, ip) {
+                                    if same {
+                                        return Ok(outcome(&"skipped", &old, ip, dry));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if dry {
+                        return Ok(outcome(&action, &old, ip, true));
+                    }
+                    let xml: string = route_xml(&fqdn, typ, ttl, ip);
+                    let upd: string = str_concat(&list_path, &"/");
+                    let wrote: Result<string, string> = aws_call(net, env, clock, raw, pi, &"POST", &upd, &"", &xml, &"Content-Type");
+                    match move wrote {
+                        Ok(_) => {
+                            return Ok(outcome(&action, &old, ip, false));
+                        }
+                        Err(msg: string) => {
+                            return Err(str_concat(&"route53 upsert: ", &msg));
+                        }
+                    }
+                }
+                Err(msg: string) => {
+                    return Err(str_concat(&"route53 list rrset: ", &msg));
+                }
+            }
+        }
+        Err(msg: string) => {
+            return Err(move msg);
+        }
+    }
+}

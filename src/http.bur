@@ -1,0 +1,49 @@
+fn with_provider_agent(headers: &string) -> string effect() {
+    if str_contains(headers, &"User-Agent:") {
+        let same: string = str_concat(headers, &"");
+        return move same;
+    }
+    let line: string = str_concat(&"User-Agent: ofmh-ddns/2.0\n", headers);
+    return move line;
+}
+
+pub fn http_exchange(net: &Net, method: &string, url: &string, headers: &string, body: &string) -> Result<string, string> effect(net, trap) {
+    let sent: string = with_provider_agent(headers);
+    let called: Result<HttpResponse, string> = http_call(net, method, url, &sent, body);
+    match move called {
+        Ok(resp: HttpResponse) => {
+            let status: int64 = http_status(&resp);
+            let raw_text: string = http_text(&resp);
+            let code: string = int_to_string(status);
+            let head: string = str_concat(&code, &"\n");
+            let packed: string = str_concat(&head, &raw_text);
+            return Ok(move packed);
+        }
+        Err(msg: string) => {
+            return Err(move msg);
+        }
+    }
+}
+
+pub fn http_text_ok(net: &Net, method: &string, url: &string, headers: &string, body: &string) -> Result<string, string> effect(net) {
+    let sent: string = with_provider_agent(headers);
+    let called: Result<HttpResponse, string> = http_call(net, method, url, &sent, body);
+    match move called {
+        Ok(resp: HttpResponse) => {
+            let status: int64 = http_status(&resp);
+            let raw_text: string = http_text(&resp);
+            let text: string = str_trim(&raw_text);
+            if status >= 200 {
+                if status < 300 {
+                    return Ok(move text);
+                }
+            }
+            let code: string = int_to_string(status);
+            let msg: string = str_concat(&"http status ", &code);
+            return Err(move msg);
+        }
+        Err(msg: string) => {
+            return Err(move msg);
+        }
+    }
+}

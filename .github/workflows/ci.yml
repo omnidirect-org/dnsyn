@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**.bur"
+      - ".github/workflows/ci.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/**.bur"
+      - ".github/workflows/ci.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-check:
+    name: Check & Build (${{ matrix.os }})
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout dnsyn
+        uses: actions/checkout@v6
+        with:
+          path: dnsyn
+
+      - name: Checkout burryn compiler
+        uses: actions/checkout@v6
+        with:
+          repository: omnidirect-org/burryn
+          path: burryn
+
+      - name: Build bur compiler
+        working-directory: burryn/compiler
+        run: cargo build --release
+
+      - name: Check and build dnsyn
+        shell: bash
+        run: |
+          BUR="./burryn/compiler/target/release/bur"
+          if [ -f "${BUR}.exe" ]; then BUR="${BUR}.exe"; fi
+          "$BUR" check dnsyn/src/main.bur
+          "$BUR" build dnsyn/src/main.bur -o dnsyn-out
+          ./dnsyn-out providers

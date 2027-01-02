@@ -1,0 +1,352 @@
+use "text.bur";
+
+pub fn catalog_len() -> int64 effect() {
+    return 19;
+}
+
+pub fn provider_id(i: int64) -> string effect() {
+    if i == 0 { return "dyndns2"; }
+    if i == 1 { return "rfc2136"; }
+    if i == 2 { return "webhook"; }
+    if i == 3 { return "cloudflare"; }
+    if i == 4 { return "desec"; }
+    if i == 5 { return "duckdns"; }
+    if i == 6 { return "dynv6"; }
+    if i == 7 { return "powerdns"; }
+    if i == 8 { return "bunny"; }
+    if i == 9 { return "digitalocean"; }
+    if i == 10 { return "gandi"; }
+    if i == 11 { return "godaddy"; }
+    if i == 12 { return "hetzner"; }
+    if i == 13 { return "namecheap"; }
+    if i == 14 { return "porkbun"; }
+    if i == 15 { return "route53"; }
+    if i == 16 { return "alidns"; }
+    if i == 17 { return "dnspod"; }
+    return "huaweicloud";
+}
+
+pub fn provider_name(i: int64) -> string effect() {
+    if i == 0 { return "DynDNS2 (Generic)"; }
+    if i == 1 { return "RFC 2136 (TSIG)"; }
+    if i == 2 { return "Custom HTTP / Webhook"; }
+    if i == 3 { return "Cloudflare"; }
+    if i == 4 { return "deSEC"; }
+    if i == 5 { return "DuckDNS"; }
+    if i == 6 { return "dynv6"; }
+    if i == 7 { return "PowerDNS"; }
+    if i == 8 { return "Bunny DNS"; }
+    if i == 9 { return "DigitalOcean"; }
+    if i == 10 { return "Gandi LiveDNS"; }
+    if i == 11 { return "GoDaddy"; }
+    if i == 12 { return "Hetzner Cloud DNS"; }
+    if i == 13 { return "Namecheap"; }
+    if i == 14 { return "Porkbun"; }
+    if i == 15 { return "AWS Route 53"; }
+    if i == 16 { return "Aliyun DNS (AliDNS)"; }
+    if i == 17 { return "Tencent DNSPod"; }
+    return "Huawei Cloud DNS";
+}
+
+pub fn provider_category(i: int64) -> string effect() {
+    if i <= 2 { return "protocol"; }
+    if i <= 7 { return "self-hosted"; }
+    if i <= 15 { return "global"; }
+    return "cn";
+}
+
+pub fn provider_desc(i: int64) -> string effect() {
+    if i == 0 { return "Standard /nic/update protocol (No-IP, DynDNS, Dynu, deSEC compat, routers)"; }
+    if i == 1 { return "Dynamic DNS updates over DNS protocol with TSIG (BIND9, PowerDNS, Knot)"; }
+    if i == 2 { return "Customizable URL/Headers/Body template ({domain},{zone},{sub},{type},{ip})"; }
+    if i == 3 { return "Cloudflare API v4 (auto zone lookup, proxy/orange-cloud, auto TTL)"; }
+    if i == 4 { return "deSEC.io authoritative DNS with DNSSEC"; }
+    if i == 5 { return "Free dynamic DNS (*.duckdns.org)"; }
+    if i == 6 { return "Free IPv4/IPv6 dynamic DNS service"; }
+    if i == 7 { return "PowerDNS Authoritative HTTP API v1 (X-API-Key, PATCH RRsets)"; }
+    if i == 8 { return "Bunny.net DNS API (AccessKey)"; }
+    if i == 9 { return "DigitalOcean Networking DNS API v2"; }
+    if i == 10 { return "Gandi LiveDNS v5 API (Personal Access Token)"; }
+    if i == 11 { return "GoDaddy Domains REST API v1 (sso-key)"; }
+    if i == 12 { return "Hetzner Cloud DNS API v1 (Bearer token, RRsets)"; }
+    if i == 13 { return "Namecheap Dynamic DNS endpoint (A records)"; }
+    if i == 14 { return "Porkbun DNS JSON API v3"; }
+    if i == 15 { return "AWS Route 53 (pure-stdlib SigV4, UPSERT)"; }
+    if i == 16 { return "Alibaba Cloud AliDNS (pure-stdlib HMAC-SHA1 signing)"; }
+    if i == 17 { return "Tencent Cloud DNSPod v3 (pure-stdlib TC3-HMAC-SHA256)"; }
+    return "Huawei Cloud DNS v2 (pure-stdlib SDK-HMAC-SHA256)";
+}
+
+pub fn provider_known(kind: &string) -> bool effect(trap) {
+    let mut i: int64 = 0;
+    while i < 19 {
+        let id: string = provider_id(i);
+        if eq(&id, kind) {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+pub fn provider_index_of(kind: &string) -> int64 effect(trap) {
+    let mut i: int64 = 0;
+    while i < 19 {
+        let id: string = provider_id(i);
+        if eq(&id, kind) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return 0 - 1;
+}
+
+pub fn cred_need(kind: &string, slot: int64) -> string effect() {
+    if eq(kind, &"webhook") {
+        if slot == 0 { return "url"; }
+        return "";
+    }
+    if eq(kind, &"dyndns2") {
+        if slot == 0 { return "endpoint"; }
+        if slot == 1 { return "password"; }
+        return "";
+    }
+    if eq(kind, &"rfc2136") {
+        if slot == 0 { return "server"; }
+        if slot == 1 { return "tsig_name"; }
+        if slot == 2 { return "tsig_secret"; }
+        return "";
+    }
+    if eq(kind, &"duckdns") {
+        if slot == 0 { return "token"; }
+        return "";
+    }
+    if eq(kind, &"dynv6") {
+        if slot == 0 { return "token"; }
+        return "";
+    }
+    if eq(kind, &"desec") {
+        if slot == 0 { return "token"; }
+        return "";
+    }
+    if eq(kind, &"cloudflare") {
+        if slot == 0 { return "api_token"; }
+        return "";
+    }
+    if eq(kind, &"powerdns") {
+        if slot == 0 { return "api_url"; }
+        if slot == 1 { return "api_key"; }
+        return "";
+    }
+    if eq(kind, &"digitalocean") {
+        if slot == 0 { return "api_token"; }
+        return "";
+    }
+    if eq(kind, &"gandi") {
+        if slot == 0 { return "api_token"; }
+        return "";
+    }
+    if eq(kind, &"godaddy") {
+        if slot == 0 { return "api_key"; }
+        if slot == 1 { return "api_secret"; }
+        return "";
+    }
+    if eq(kind, &"bunny") {
+        if slot == 0 { return "api_key"; }
+        return "";
+    }
+    if eq(kind, &"namecheap") {
+        if slot == 0 { return "password"; }
+        return "";
+    }
+    if eq(kind, &"porkbun") {
+        if slot == 0 { return "api_key"; }
+        if slot == 1 { return "secret_api_key"; }
+        return "";
+    }
+    if eq(kind, &"hetzner") {
+        if slot == 0 { return "api_token"; }
+        return "";
+    }
+    if eq(kind, &"alidns") {
+        if slot == 0 { return "access_key_id"; }
+        if slot == 1 { return "access_key_secret"; }
+        return "";
+    }
+    if eq(kind, &"dnspod") {
+        if slot == 0 { return "secret_id"; }
+        if slot == 1 { return "secret_key"; }
+        return "";
+    }
+    if eq(kind, &"huaweicloud") {
+        if slot == 0 { return "access_key"; }
+        if slot == 1 { return "secret_key"; }
+        return "";
+    }
+    if eq(kind, &"route53") {
+        if slot == 0 { return "access_key_id"; }
+        if slot == 1 { return "secret_access_key"; }
+        if slot == 2 { return "hosted_zone_id"; }
+        return "";
+    }
+    return "";
+}
+
+pub fn cred_label(kind: &string, key: &string) -> string effect() {
+    if eq(key, &"url") { return "URL Template"; }
+    if eq(key, &"method") { return "HTTP Method"; }
+    if eq(key, &"headers") { return "Headers (JSON)"; }
+    if eq(key, &"body") { return "Body Template"; }
+    if eq(key, &"expect_regex") { return "Success Regex"; }
+    if eq(key, &"endpoint") { return "Update URL"; }
+    if eq(key, &"username") { return "Username"; }
+    if eq(key, &"password") { return "Password / Token"; }
+    if eq(key, &"server") { return "Nameserver"; }
+    if eq(key, &"tsig_name") { return "TSIG Key Name"; }
+    if eq(key, &"tsig_secret") { return "TSIG Secret (base64)"; }
+    if eq(key, &"tsig_algorithm") { return "TSIG Algorithm"; }
+    if eq(key, &"protocol") { return "Transport"; }
+    if eq(key, &"token") { return "Token"; }
+    if eq(key, &"api_token") { return "API Token"; }
+    if eq(key, &"api_url") { return "API Base URL"; }
+    if eq(key, &"api_key") { return "API Key"; }
+    if eq(key, &"api_secret") { return "API Secret"; }
+    if eq(key, &"secret_api_key") { return "Secret API Key"; }
+    if eq(key, &"access_key_id") { return "Access Key ID"; }
+    if eq(key, &"access_key_secret") { return "AccessKey Secret"; }
+    if eq(key, &"secret_access_key") { return "Secret Access Key"; }
+    if eq(key, &"hosted_zone_id") { return "Hosted Zone ID"; }
+    if eq(key, &"session_token") { return "Session Token"; }
+    if eq(key, &"secret_id") { return "SecretId"; }
+    if eq(key, &"secret_key") { return "SecretKey"; }
+    if eq(key, &"access_key") { return "Access Key (AK)"; }
+    if eq(key, &"region") { return "Region"; }
+    if eq(key, &"server_id") { return "Server ID"; }
+    let owned: string = str_concat(key, &"");
+    return owned;
+}
+
+pub fn cred_form(kind: &string, slot: int64) -> string effect() {
+    if eq(kind, &"webhook") {
+        if slot == 0 { return "url"; }
+        if slot == 1 { return "method"; }
+        if slot == 2 { return "headers"; }
+        if slot == 3 { return "body"; }
+        if slot == 4 { return "expect_regex"; }
+        return "";
+    }
+    if eq(kind, &"dyndns2") {
+        if slot == 0 { return "endpoint"; }
+        if slot == 1 { return "username"; }
+        if slot == 2 { return "password"; }
+        return "";
+    }
+    if eq(kind, &"rfc2136") {
+        if slot == 0 { return "server"; }
+        if slot == 1 { return "tsig_name"; }
+        if slot == 2 { return "tsig_secret"; }
+        if slot == 3 { return "tsig_algorithm"; }
+        if slot == 4 { return "protocol"; }
+        return "";
+    }
+    if eq(kind, &"powerdns") {
+        if slot == 0 { return "api_url"; }
+        if slot == 1 { return "api_key"; }
+        if slot == 2 { return "server_id"; }
+        return "";
+    }
+    if eq(kind, &"godaddy") {
+        if slot == 0 { return "api_key"; }
+        if slot == 1 { return "api_secret"; }
+        return "";
+    }
+    if eq(kind, &"porkbun") {
+        if slot == 0 { return "api_key"; }
+        if slot == 1 { return "secret_api_key"; }
+        return "";
+    }
+    if eq(kind, &"alidns") {
+        if slot == 0 { return "access_key_id"; }
+        if slot == 1 { return "access_key_secret"; }
+        return "";
+    }
+    if eq(kind, &"dnspod") {
+        if slot == 0 { return "secret_id"; }
+        if slot == 1 { return "secret_key"; }
+        return "";
+    }
+    if eq(kind, &"huaweicloud") {
+        if slot == 0 { return "access_key"; }
+        if slot == 1 { return "secret_key"; }
+        if slot == 2 { return "region"; }
+        return "";
+    }
+    if eq(kind, &"route53") {
+        if slot == 0 { return "access_key_id"; }
+        if slot == 1 { return "secret_access_key"; }
+        if slot == 2 { return "hosted_zone_id"; }
+        if slot == 3 { return "session_token"; }
+        return "";
+    }
+    return cred_need(kind, slot);
+}
+
+fn matches_query(query: &string, index: int64) -> bool effect(trap) {
+    if eq(query, &"") {
+        return true;
+    }
+    let id: string = provider_id(index);
+    let name: string = provider_name(index);
+    let cat: string = provider_category(index);
+    let desc: string = provider_desc(index);
+    let id_l: string = str_lower(&id);
+    let name_l: string = str_lower(&name);
+    let cat_l: string = str_lower(&cat);
+    let desc_l: string = str_lower(&desc);
+    if str_contains(&id_l, query) {
+        return true;
+    }
+    if str_contains(&name_l, query) {
+        return true;
+    }
+    if str_contains(&cat_l, query) {
+        return true;
+    }
+    if str_contains(&desc_l, query) {
+        return true;
+    }
+    return false;
+}
+
+pub fn catalog_hits(query: &string) -> int64 effect(trap) {
+    let trimmed: string = str_trim(query);
+    let q: string = str_lower(&trimmed);
+    let n: int64 = catalog_len();
+    let mut seen: int64 = 0;
+    let mut i: int64 = 0;
+    while i < n {
+        if matches_query(&q, i) {
+            seen = seen + 1;
+        }
+        i = i + 1;
+    }
+    return seen;
+}
+
+pub fn catalog_hit(query: &string, nth: int64) -> int64 effect(trap) {
+    let trimmed: string = str_trim(query);
+    let q: string = str_lower(&trimmed);
+    let n: int64 = catalog_len();
+    let mut seen: int64 = 0;
+    let mut i: int64 = 0;
+    while i < n {
+        if matches_query(&q, i) {
+            if seen == nth {
+                return i;
+            }
+            seen = seen + 1;
+        }
+        i = i + 1;
+    }
+    return 0 - 1;
+}

@@ -1,0 +1,336 @@
+use "text.bur";
+use "i18n.bur";
+
+pub fn lookup_line(blob: &string, key: &string) -> string effect(trap) {
+    let rows: List<string> = str_split(blob, &"\n");
+    let prefix: string = str_concat(key, &"\t");
+    for row: string in move rows {
+        if has_prefix(&row, &prefix) {
+            return strip_prefix(&row, &prefix);
+        }
+    }
+    return "";
+}
+
+pub fn tr(code: &string, key: &string) -> string effect(trap) {
+    let blob: string = i18n_blob(code);
+    let found: string = lookup_line(&blob, key);
+    if eq(&found, &"") {
+        if eq(code, &"en") {
+            return str_concat(key, &"");
+        }
+        let en: string = i18n_blob(&"en");
+        let en_found: string = lookup_line(&en, key);
+        if eq(&en_found, &"") {
+            return str_concat(key, &"");
+        }
+        return en_found;
+    }
+    return found;
+}
+
+fn subst(tpl: &string, val: &string) -> string effect(trap) {
+    let mut best: int64 = 0 - 1;
+    let mut which: string = "";
+    let mut spec: string = "%s";
+    let at_s: Option<int64> = str_find(tpl, &spec);
+    match move at_s {
+        Some(i: int64) => {
+            best = i;
+            which = spec;
+        }
+        None => {
+            best = 0 - 1;
+        }
+    }
+    spec = "%d";
+    let at_d: Option<int64> = str_find(tpl, &spec);
+    match move at_d {
+        Some(i2: int64) => {
+            if best < 0 {
+                best = i2;
+                which = "%d";
+            } else {
+                if i2 < best {
+                    best = i2;
+                    which = "%d";
+                }
+            }
+        }
+        None => {
+            best = best;
+        }
+    }
+    spec = "%v";
+    let at_v: Option<int64> = str_find(tpl, &spec);
+    match move at_v {
+        Some(i3: int64) => {
+            if best < 0 {
+                best = i3;
+                which = "%v";
+            } else {
+                if i3 < best {
+                    best = i3;
+                    which = "%v";
+                }
+            }
+        }
+        None => {
+            best = best;
+        }
+    }
+    spec = "%q";
+    let at_q: Option<int64> = str_find(tpl, &spec);
+    match move at_q {
+        Some(i4: int64) => {
+            if best < 0 {
+                best = i4;
+                which = "%q";
+            } else {
+                if i4 < best {
+                    best = i4;
+                    which = "%q";
+                }
+            }
+        }
+        None => {
+            best = best;
+        }
+    }
+    if best < 0 {
+        return str_concat(tpl, &"");
+    }
+    let n: int64 = len(tpl);
+    let head: string = str_slice(tpl, 0, best);
+    let tail_at: int64 = best + 2;
+    let tail: string = str_slice(tpl, tail_at, n);
+    let mid: string = str_concat(&head, val);
+    let _which: string = which;
+    return str_concat(&mid, &tail);
+}
+
+pub fn fill1(tpl: &string, a: &string) -> string effect(trap) {
+    return subst(tpl, a);
+}
+
+pub fn fill2(tpl: &string, a: &string, b: &string) -> string effect(trap) {
+    let one: string = subst(tpl, a);
+    return subst(&one, b);
+}
+
+pub fn normalize_locale(raw: &string) -> string effect(trap) {
+    let trimmed: string = str_trim(raw);
+    if eq(&trimmed, &"") {
+        return "";
+    }
+    let lower0: string = str_lower(&trimmed);
+    let lower: string = str_replace(&lower0, &"_", &"-");
+    if eq(&lower, &"en") {
+        return "en";
+    }
+    if eq(&lower, &"zh-cn") {
+        return "zh-CN";
+    }
+    if eq(&lower, &"zh-tw") {
+        return "zh-TW";
+    }
+    if eq(&lower, &"pt-br") {
+        return "pt-BR";
+    }
+    if eq(&lower, &"ja") {
+        return "ja";
+    }
+    if eq(&lower, &"ko") {
+        return "ko";
+    }
+    if eq(&lower, &"de") {
+        return "de";
+    }
+    if eq(&lower, &"fr") {
+        return "fr";
+    }
+    if eq(&lower, &"it") {
+        return "it";
+    }
+    if eq(&lower, &"es") {
+        return "es";
+    }
+    if eq(&lower, &"pl") {
+        return "pl";
+    }
+    if eq(&lower, &"ru") {
+        return "ru";
+    }
+    if has_prefix(&lower, &"zh-tw") {
+        return "zh-TW";
+    }
+    if has_prefix(&lower, &"zh-hk") {
+        return "zh-TW";
+    }
+    if has_prefix(&lower, &"zh-mo") {
+        return "zh-TW";
+    }
+    if has_prefix(&lower, &"zh-hant") {
+        return "zh-TW";
+    }
+    if has_prefix(&lower, &"zh") {
+        return "zh-CN";
+    }
+    if has_prefix(&lower, &"pt") {
+        return "pt-BR";
+    }
+    if has_prefix(&lower, &"ja") {
+        return "ja";
+    }
+    if has_prefix(&lower, &"ko") {
+        return "ko";
+    }
+    if has_prefix(&lower, &"de") {
+        return "de";
+    }
+    if has_prefix(&lower, &"fr") {
+        return "fr";
+    }
+    if has_prefix(&lower, &"it") {
+        return "it";
+    }
+    if has_prefix(&lower, &"es") {
+        return "es";
+    }
+    if has_prefix(&lower, &"pl") {
+        return "pl";
+    }
+    if has_prefix(&lower, &"ru") {
+        return "ru";
+    }
+    if has_prefix(&lower, &"en") {
+        return "en";
+    }
+    return "";
+}
+
+fn env_locale(env: &Env, name: &string) -> string effect(env, trap) {
+    let got: Option<string> = env_get(env, name);
+    match move got {
+        Some(v: string) => {
+            return normalize_locale(&v);
+        }
+        None => {
+            return "";
+        }
+    }
+}
+
+pub fn detect_locale(env: &Env, configured: &string) -> string effect(env, trap) {
+    let chosen: string = normalize_locale(configured);
+    if eq(&chosen, &"") {
+        let a: string = env_locale(env, &"DDNS_LANG");
+        if eq(&a, &"") {
+            let b: string = env_locale(env, &"LC_ALL");
+            if eq(&b, &"") {
+                let c: string = env_locale(env, &"LC_MESSAGES");
+                if eq(&c, &"") {
+                    let d: string = env_locale(env, &"LANG");
+                    if eq(&d, &"") {
+                        return "en";
+                    }
+                    return d;
+                }
+                return c;
+            }
+            return b;
+        }
+        return a;
+    }
+    return chosen;
+}
+
+pub fn locale_count() -> int64 effect() {
+    return 12;
+}
+
+pub fn locale_code(index: int64) -> string effect() {
+    if index == 0 {
+        return "en";
+    }
+    if index == 1 {
+        return "zh-CN";
+    }
+    if index == 2 {
+        return "zh-TW";
+    }
+    if index == 3 {
+        return "ja";
+    }
+    if index == 4 {
+        return "ko";
+    }
+    if index == 5 {
+        return "de";
+    }
+    if index == 6 {
+        return "fr";
+    }
+    if index == 7 {
+        return "it";
+    }
+    if index == 8 {
+        return "es";
+    }
+    if index == 9 {
+        return "pt-BR";
+    }
+    if index == 10 {
+        return "pl";
+    }
+    return "ru";
+}
+
+pub fn locale_native(code: &string) -> string effect(trap) {
+    let mut index: int64 = 0;
+    while index < 12 {
+        let item: string = locale_code(index);
+        if eq(&item, code) {
+            return locale_name(index);
+        }
+        index = index + 1;
+    }
+    return "English";
+}
+
+pub fn locale_name(index: int64) -> string effect() {
+    if index == 0 {
+        return "English";
+    }
+    if index == 1 {
+        return "简体中文";
+    }
+    if index == 2 {
+        return "繁體中文";
+    }
+    if index == 3 {
+        return "日本語";
+    }
+    if index == 4 {
+        return "한국어";
+    }
+    if index == 5 {
+        return "Deutsch";
+    }
+    if index == 6 {
+        return "Français";
+    }
+    if index == 7 {
+        return "Italiano";
+    }
+    if index == 8 {
+        return "Español";
+    }
+    if index == 9 {
+        return "Português (Brasil)";
+    }
+    if index == 10 {
+        return "Polski";
+    }
+    return "Русский";
+}
